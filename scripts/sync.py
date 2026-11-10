@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Safely fast-forward ONLY TenchiMisaki/romarr:main to BlizzHacker/romarr:main."""
+
+import datetime as dt
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+UPSTREAM = "BlizzHacker/romarr"
+FORK = "TenchiMisaki/romarr"
+AUTOMATION_REPO = "TenchiMisaki/romarr-fork-sync"
+BRANCH = "main"
+API = "https://api.github.com"
+SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+START = time.monotonic()
+
+
+class SyncBlocked(RuntimeError):
+    """Unsafe state or unavailable verification. Never write in this state."""
+
+
+def now():
+    return dt.datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def sha(value, label):
+    if not isinstance(value, str) or not SHA_RE.fullmatch(value):
+        raise SyncBlocked(f"invalid {label} SHA; refusing to sync")
+    return value
+
+
+def api(method, path, token, payload=None):
+    if not path.startswith("/repos/"):
+        raise SyncBlocked("unexpected API path")
+    data = None if payload is None else json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    req = urllib.request.Request(
+        API + path,
+        data=data,
+        method=method,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {token}",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "romarr-fork-sync-safety-gate",
+            **({"Content-Type": "application/json"} if data is not None else {}),
+        },
+    )
+    attempts = 3 if method == "GET" else 1  # Never retry a potentially applied write.
+    for attempt in range(1, attempts + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=15) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as ex:
+            transient = ex.code == 429 or 500 <= ex.code <= 504
+            if not transient or attempt == attempts:
+                raise SyncBlocked(f"GitHub {method} request failed with HTTP {ex.code}") from None
+        except (urllib.error.URLError, TimeoutError) as ex:
+            if attempt == attempts:
+                raise SyncBlocked(f"GitHub {method} request could not complete: {type(ex).__name__}") from None
+        delay = 2 ** attempt
+        print(f"Transient GitHub read failure: retry {attempt}/{attempts - 1} in {delay}s (elapsed {time.monotonic()-START:.1f}s)", flush=True)
+        time.sleep(delay)
+    raise SyncBlocked("GitHub read unavailable")
+
+
+def get_repository(name, token):
+    data = api("GET", f"/repos/{name}", token)
+    if data.get("full_name") != name or data.get("default_branch") != BRANCH or data.get("archived"):
+        raise SyncBlocked(f"repository identity/default branch mismatch: {name}")
+    if name == FORK:
+        if data.get("fork") is not True or (data.get("parent") or {}).get("full_name") != UPSTREAM:
+            raise SyncBlocked("fork parent identity mismatch")
+    return data
+
+
+def get_head(name, token):
+    value = api("GET", f"/repos/{name}/branches/{BRANCH}", token)
+    if value.get("name") != BRANCH:
+        raise SyncBlocked(f"branch name mismatch: {name}")
+    return sha((value.get("commit") or {}).get("sha"), name)
+
+
+def classify(upstream_sha, fork_sha, compare):
+    """Pure read-only classification. Conservative on missing/unexpected fields."""
+    upstream_sha, fork_sha = sha(upstream_sha, "upstream"), sha(fork_sha, "fork")
+    status = compare.get("status")
+    ahead, behind = compare.get("ahead_by"), compare.get("behind_by")
+    base = (compare.get("base_commit") or {}).get("sha")
+    common = (compare.get("merge_base_commit") or {}).get("sha")
+    if base != upstream_sha or not isinstance(ahead, int) or not isinstance(behind, int):
+        raise SyncBlocked("compare result differs from branch heads or lacks counts")
+    if upstream_sha == fork_sha and status == "identical" and ahead == behind == 0:
+        return "identical"
+    if status == "behind" and ahead == 0 and behind > 0 and common == fork_sha:
+        return "fast-forward"
+    if status in ("ahead", "diverged"):
+        raise SyncBlocked(f"fork main is {status} relative to upstream; preserving fork-only commits")
+    raise SyncBlocked(f"ambiguous compare status ({status}); refusing to sync")
+
+
+def main():
+    print("================ PREFLIGHT CHECK ================", flush=True)
+    print(f"Script: scripts/sync.py | Start: {now()}", flush=True)
+    print(f"Expected runner repository: {AUTOMATION_REPO}", flush=True)
+    print(f"Detected runner repository: {os.getenv('GITHUB_REPOSITORY', '<missing>')}", flush=True)
+    print(f"Expected upstream: {UPSTREAM}:{BRANCH}; fork: {FORK}:{BRANCH}", flush=True)
+    print(f"Event: {os.getenv('GITHUB_EVENT_NAME', '<missing>')}", flush=True)
+    if os.getenv("GITHUB_REPOSITORY") != AUTOMATION_REPO:
+        raise SyncBlocked("wrong GitHub Actions repository; no writes permitted")
+    if os.getenv("GITHUB_EVENT_NAME") not in ("schedule", "workflow_dispatch"):
+        raise SyncBlocked("unexpected event; no writes permitted")
+    token = os.getenv("ROMARR_FORK_TOKEN")
+    if not token:
+        raise SyncBlocked("ROMARR_FORK_TOKEN secret not configured")
+    upstream_info = get_repository(UPSTREAM, token)
+    fork_info = get_repository(FORK, token)
+    print(f"Verified: {upstream_info['full_name']} -> {fork_info['full_name']} (fork parent matches)", flush=True)
+    up = get_head(UPSTREAM, token)
+    fork = get_head(FORK, token)
+    compare_path = f"/repos/{UPSTREAM}/compare/{BRANCH}...TenchiMisaki:{BRANCH}"
+    comparison = api("GET", compare_path, token)
+    action = classify(up, fork, comparison)
+    print(f"Upstream SHA: {up}; fork SHA: {fork}; classification: {action}", flush=True)
+    if action == "identical":
+        print("PASS: already synchronized; no write", flush=True)
+        return
+    if os.getenv("SYNC_DRY_RUN", "false").lower() == "true":
+        print("PASS: DRY RUN; eligible for safe fast-forward but no write", flush=True)
+        return
+    if os.getenv("SYNC_ENABLED", "false").lower() != "true":
+        print("PASS: automatic writes are DISARMED; no write. Set ROMARR_SYNC_ENABLED=true only after dry-run acceptance.", flush=True)
+        return
+    # Recheck identities and exact current tips immediately before the one permitted write.
+    get_repository(UPSTREAM, token)
+    get_repository(FORK, token)
+    if get_head(UPSTREAM, token) != up or get_head(FORK, token) != fork:
+        raise SyncBlocked("branch moved during preflight; retry on next scheduled run")
+    print("APPLY: non-force fast-forward only (never rebase, force push or merge)", flush=True)
+    api("PATCH", f"/repos/{FORK}/git/refs/heads/{BRANCH}", token, {"sha": up, "force": False})
+    observed = get_head(FORK, token)
+    if observed != up:
+        raise SyncBlocked(f"post-update fork head differs from target ({observed}); manual review needed")
+    print(f"PASS: fork main fast-forwarded and independently read back to {up}", flush=True)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except SyncBlocked as error:
+        print(f"BLOCKED: {error}", flush=True)
+        sys.exit(2)
+    except Exception as error:
+        print(f"COLLECTION FAILED: unexpected {type(error).__name__}; no automatic retry of writes", flush=True)
+        sys.exit(3)
+    finally:
+        print("================ DIAGNOSTIC FINISH ================", flush=True)
+        print(f"Finish: {now()} | Elapsed: {time.monotonic()-START:.1f}s", flush=True)

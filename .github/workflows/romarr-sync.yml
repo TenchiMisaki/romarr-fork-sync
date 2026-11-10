@@ -1,0 +1,33 @@
+name: ROMarr fork main safe sync
+
+on:
+  schedule:
+    - cron: '11,41 * * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Read-only preflight (recommended for initial setup)'
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: romarr-fork-main-safe-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Verify and fast-forward fork main
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify sync safety and apply when eligible
+        env:
+          ROMARR_FORK_TOKEN: ${{ secrets.ROMARR_FORK_TOKEN }}
+          SYNC_ENABLED: ${{ vars.ROMARR_SYNC_ENABLED }}
+          SYNC_DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+        run: python3 scripts/sync.py
