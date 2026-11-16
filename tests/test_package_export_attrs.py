@@ -52,6 +52,30 @@ class ExportAttributesTests(unittest.TestCase):
             )
             reject_archive_transformations(repo, sha)
 
+    def test_directory_trailing_slash_export_ignore_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, _ = self.build(Path(tmp), "subdir/ export-ignore\n")
+            folder = repo / "subdir"
+            folder.mkdir()
+            (folder / "file.txt").write_text("hello", encoding="utf-8")
+            git(repo, "add", ".")
+            git(repo, "commit", "-m", "tracked directory with trailing-slash rule")
+            sha = git(repo, "rev-parse", "HEAD")
+            with self.assertRaisesRegex(ValueError, "transform"):
+                reject_archive_transformations(repo, sha)
+
+    def test_directory_trailing_slash_export_subst_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, _ = self.build(Path(tmp), "subdir/ export-subst\n")
+            folder = repo / "subdir"
+            folder.mkdir()
+            (folder / "file.txt").write_text("$Format:%H$\n", encoding="utf-8")
+            git(repo, "add", ".")
+            git(repo, "commit", "-m", "tracked directory with export-subst rule")
+            sha = git(repo, "rev-parse", "HEAD")
+            with self.assertRaisesRegex(ValueError, "transform"):
+                reject_archive_transformations(repo, sha)
+
     def test_directory_export_ignore_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             repo, sha = self.build(Path(tmp), "subdir export-ignore\n")
