@@ -92,14 +92,19 @@ def classify(upstream_sha, fork_sha, compare):
     ahead, behind = compare.get("ahead_by"), compare.get("behind_by")
     base = (compare.get("base_commit") or {}).get("sha")
     common = (compare.get("merge_base_commit") or {}).get("sha")
-    if base != upstream_sha or not isinstance(ahead, int) or not isinstance(behind, int):
+    if (base != upstream_sha or type(ahead) is not int or type(behind) is not int
+            or ahead < 0 or behind < 0):
         raise SyncBlocked("compare result differs from branch heads or lacks counts")
     if upstream_sha == fork_sha and status == "identical" and ahead == behind == 0:
         return "identical"
     if status == "behind" and ahead == 0 and behind > 0 and common == fork_sha:
         return "fast-forward"
-    if status in ("ahead", "diverged"):
-        raise SyncBlocked(f"fork main is {status} relative to upstream; preserving fork-only commits")
+    if status == "ahead" and ahead > 0 and behind == 0 and common == upstream_sha:
+        return "ahead-noop"
+    if status == "diverged" and ahead > 0 and behind > 0:
+        raise SyncBlocked("fork main diverged from upstream; preserving fork-only commits")
+    if status == "ahead":
+        raise SyncBlocked("ahead-only comparison has invalid counts or ancestry")
     raise SyncBlocked(f"ambiguous compare status ({status}); refusing to sync")
 
 
@@ -128,6 +133,9 @@ def main():
     print(f"Upstream SHA: {up}; fork SHA: {fork}; classification: {action}", flush=True)
     if action == "identical":
         print("PASS: already synchronized; no write", flush=True)
+        return
+    if action == "ahead-noop":
+        print("PASS: fork is ahead-only; fork commits preserved; no write", flush=True)
         return
     if os.getenv("SYNC_DRY_RUN", "false").lower() == "true":
         print("PASS: DRY RUN; eligible for safe fast-forward but no write", flush=True)
