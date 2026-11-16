@@ -1,8 +1,21 @@
-# ROMarr fork-main synchronization — proposed protected policy amendment
+# ROMarr fork-main synchronization — superseded protected policy proposal
 
-**Status:** APPROVED IN PRINCIPLE / DRAFTED ONLY. The owner explicitly approved a narrowly scoped automated public-content privacy exception and asked to correct other overly narrow rules. This document is a **candidate amendment**, not a change to authoritative Project Knowledge, OneDrive, Project Instructions, installed GitHub automation or the public fork. The exact replacements and publication preflight still follow current `00` §2.
+> **SUPERSEDED DESIGN — November 16, 2026 PST.** The owner chose the simpler
+> **safe fast-forward or notify** model: identical = no-op; verified behind-only =
+> non-force fast-forward only after the effective security gates pass; ahead-only
+> = preserve and no-op; diverged, uncertain, or failed verification = no write
+> and actionable notification. **Do not implement or activate an unattended
+> two-parent merge publisher.** Private PRs #3 and #4 added credential-redirect
+> protection and a *read-only, not-yet-wired* Git path preflight. The existing
+> scheduler remains fast-forward-only, and public fork `main` was not modified.
+> The historical staging details below are preserved for engineering provenance,
+> **not an operative release plan**. Effective security publication rules in
+> the current Homelab `00` and `70` documents remain binding until separately
+> reviewed, owner-approved replacement text is published and read back.
 
-**Publication targets:** `70-Homelab-GitHub-Issue-Reporting-Standard-CURRENT.md` effective layer, and one short cross-reference/decision pointer in `00-Homelab-Index-CURRENT.md`. No edits to sections `90`, immutable history, raw `99-` evidence, archives, host/runtime references, or unrelated documents.
+**Historical November 15 status (superseded November 16):** APPROVED IN PRINCIPLE / DRAFTED ONLY. The owner explicitly approved a narrowly scoped automated public-content privacy exception and asked to correct other overly narrow rules. This document is a **candidate amendment**, not a change to authoritative Project Knowledge, OneDrive, Project Instructions, installed GitHub automation or the public fork. The exact replacements and publication preflight still follow current `00` §2.
+
+**Former proposed publication targets — DO NOT APPLY THIS SUPERSEDED DRAFT:** `70-Homelab-GitHub-Issue-Reporting-Standard-CURRENT.md` effective layer, and one short cross-reference/decision pointer in `00-Homelab-Index-CURRENT.md`. No edits to sections `90`, immutable history, raw `99-` evidence, archives, host/runtime references, or unrelated documents.
 
 ## A1 — `70` §0.7: narrowly scoped automated upstream-source publication gate
 
