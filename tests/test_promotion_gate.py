@@ -123,6 +123,76 @@ class PromotionGateTests(unittest.TestCase):
         with self.assertRaises(PromotionBlocked):
             assess_promotion(*data)
 
+    def test_narrow_automated_upstream_review_allowed_only_with_all_gates(self):
+        manifest, live, acceptance, authorization = good_inputs()
+        acceptance["manual_privacy_review"] = "NOT TESTED"
+        authorization["automated_upstream_exception_published"] = True
+        live["exact_official_public_upstream_provenance"] = True
+        live["no_new_unreviewed_fork_authored_content"] = True
+        live["unexpected_sensitive_paths_or_permissions"] = False
+        for field in ("automated_privacy_path_review", "public_origin_commit_graph",
+                      "full_outgoing_payload_review", "security_exception_identity"):
+            acceptance[field] = "PASS"
+        self.assertFalse(assess_promotion(manifest, live, acceptance, authorization)["write_performed"])
+
+    def test_unpublished_exception_blocks(self):
+        values = good_inputs()
+        values[2]["manual_privacy_review"] = "NOT TESTED"
+        values[3]["automated_upstream_exception_published"] = False
+        with self.assertRaises(PromotionBlocked):
+            assess_promotion(*values)
+
+    def test_automated_route_blocks_missing_origin(self):
+        values = self._automatic_case()
+        values[1]["exact_official_public_upstream_provenance"] = False
+        with self.assertRaises(PromotionBlocked):
+            assess_promotion(*values)
+
+    def test_automated_route_blocks_new_fork_content(self):
+        values = self._automatic_case()
+        values[1]["no_new_unreviewed_fork_authored_content"] = False
+        with self.assertRaises(PromotionBlocked):
+            assess_promotion(*values)
+
+    def test_automated_route_blocks_sensitive_paths(self):
+        values = self._automatic_case()
+        values[1]["unexpected_sensitive_paths_or_permissions"] = True
+        with self.assertRaises(PromotionBlocked):
+            assess_promotion(*values)
+
+    def test_automated_route_blocks_missing_each_scan(self):
+        for field in ("automated_privacy_path_review", "public_origin_commit_graph",
+                      "full_outgoing_payload_review", "security_exception_identity"):
+            with self.subTest(field=field):
+                values = self._automatic_case()
+                values[2][field] = "NOT TESTED"
+                with self.assertRaises(PromotionBlocked):
+                    assess_promotion(*values)
+
+    def test_automated_route_still_blocks_git_rest_mismatch(self):
+        values = self._automatic_case()
+        values[0]["upstream_git_rest_disagreement"] = True
+        with self.assertRaises(PromotionBlocked):
+            assess_promotion(*values)
+
+    def test_manual_route_remains_accepted_without_exception(self):
+        values = good_inputs()
+        self.assertFalse(values[3].get("automated_upstream_exception_published", False))
+        self.assertFalse(assess_promotion(*values)["write_performed"])
+
+    @staticmethod
+    def _automatic_case():
+        values = good_inputs()
+        values[2]["manual_privacy_review"] = "NOT TESTED"
+        values[3]["automated_upstream_exception_published"] = True
+        values[1]["exact_official_public_upstream_provenance"] = True
+        values[1]["no_new_unreviewed_fork_authored_content"] = True
+        values[1]["unexpected_sensitive_paths_or_permissions"] = False
+        for field in ("automated_privacy_path_review", "public_origin_commit_graph",
+                      "full_outgoing_payload_review", "security_exception_identity"):
+            values[2][field] = "PASS"
+        return values
+
 
 if __name__ == "__main__":
     unittest.main()
