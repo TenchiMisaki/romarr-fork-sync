@@ -48,6 +48,8 @@ def plan_expected_head_update(manifest, live, acceptance, authorization, reposit
             },
         },
         "write_performed": False,
+        "expected_upstream_parent": manifest["upstream_sha"],
+        "expected_tree": manifest["candidate_tree_sha"],
         "postwrite_readback_required": True,
     }
 
@@ -76,9 +78,9 @@ def verify_write_result(plan, graphql_result, observed_ref, observed_target_comm
     if observed_target_commit.get("sha") != target:
         raise PromotionBlocked("Destination commit SHA mismatch")
     if observed_target_commit.get("parents") != [
-        request[0]["beforeOid"], observed_target_commit.get("upstream_sha")
+        request[0]["beforeOid"], plan.get("expected_upstream_parent")
     ]:
-        raise PromotionBlocked("Destination first parent mismatched or missing upstream parent")
-    if not isinstance(observed_target_commit.get("upstream_sha"), str) or not SHA.fullmatch(observed_target_commit["upstream_sha"]):
-        raise PromotionBlocked("Invalid destination upstream parent")
+        raise PromotionBlocked("Destination exact two-parent order mismatch")
+    if observed_target_commit.get("tree") != plan.get("expected_tree"):
+        raise PromotionBlocked("Destination Git tree does not match tested tree")
     return {"verified_head": target, "readback": "PASS", "write_verified": True}
