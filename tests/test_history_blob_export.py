@@ -94,7 +94,7 @@ class HistoryBlobExportTests(unittest.TestCase):
             destination = Path(tmp) / "blobs"
             destination.mkdir()
             with self.assertRaises(ValueError):
-                export(repo, base, head, destination)
+                export(repo, base, head, destination, Path(tmp) / "inventory.json")
 
     def test_rename_only_history_has_valid_empty_blob_inventory(self):
         with tempfile.TemporaryDirectory() as tmp:
