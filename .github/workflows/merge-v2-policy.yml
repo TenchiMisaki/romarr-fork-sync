@@ -12,6 +12,12 @@ on:
       - tests/test_merge_policy.py
       - scripts/source_integrity.py
       - tests/test_source_integrity.py
+      - scripts/source_snapshot_gate.py
+      - tests/test_source_snapshot_gate.py
+      - scripts/collect_source_evidence.py
+      - tests/test_collect_source_evidence.py
+      - tests/test_source_evidence_workflow.py
+      - .github/workflows/source-evidence-readonly.yml
       - scripts/adjudicate_scan.py
       - tests/test_adjudicate_scan.py
       - scripts/package_candidate.py

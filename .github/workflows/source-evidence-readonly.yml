@@ -1,0 +1,50 @@
+name: ROMarr v2 source reference read-only diagnostic
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
+    paths:
+      - scripts/source_snapshot_gate.py
+      - scripts/collect_source_evidence.py
+      - tests/test_source_snapshot_gate.py
+      - tests/test_collect_source_evidence.py
+      - tests/test_source_evidence_workflow.py
+      - .github/workflows/source-evidence-readonly.yml
+
+# This is NOT the publisher. A real Git/REST discrepancy must make this
+# independent diagnostic job fail, not appear as a green acceptance check.
+permissions:
+  contents: read
+
+jobs:
+  source-ref-diagnostic:
+    name: Read public Git and REST main refs twice (no write)
+    if: ${{ github.event.pull_request.number == 2 && github.event.pull_request.head.repo.full_name == 'TenchiMisaki/romarr-fork-sync' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Verify controller, PR and refs before independent read-only collection
+        shell: bash
+        env:
+          EXPECTED_REPO: TenchiMisaki/romarr-fork-sync
+          ACTUAL_REPO: ${{ github.repository }}
+          ACTUAL_HEAD: ${{ github.event.pull_request.head.ref }}
+          ACTUAL_BASE: ${{ github.event.pull_request.base.ref }}
+          ACTUAL_PR: ${{ github.event.pull_request.number }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          test "$ACTUAL_REPO" = "$EXPECTED_REPO"
+          test "$ACTUAL_PR" = "2"
+          test "$ACTUAL_HEAD" = "feat/publisher-readonly-source-evidence"
+          test "$ACTUAL_BASE" = "main"
+          test "$EVENT_NAME" = "pull_request"
+          echo 'PASS: verified private PR #2 source-diagnostic target'
+      - name: Verify live public source refs without tokens or writes
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m scripts.collect_source_evidence --read-only

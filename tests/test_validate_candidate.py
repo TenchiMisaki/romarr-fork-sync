@@ -52,6 +52,49 @@ class CandidateEntryPointTests(unittest.TestCase):
         self.assertEqual(actual["GIT_TERMINAL_PROMPT"], "0")
         self.assertEqual(call.call_args.kwargs["cwd"], Path("/tmp/synthetic-repo"))
 
+    def test_remote_main_queries_exact_ref_not_suffix_ambiguous_main(self):
+        expected = UPSTREAM_SHA + "\trefs/heads/main\n"
+        with mock.patch.object(
+            candidate, "git",
+            return_value=SimpleNamespace(stdout=expected, returncode=0),
+        ) as run_git:
+            observed = candidate.read_exact_remote_main(
+                Path("/tmp/synthetic-repo"), "upstream"
+            )
+        self.assertEqual(observed, UPSTREAM_SHA)
+        run_git.assert_called_once_with(
+            Path("/tmp/synthetic-repo"), "ls-remote", "--exit-code",
+            "--heads", "upstream", "refs/heads/main",
+        )
+
+    def test_remote_main_rejects_backup_branch_even_if_old_tail_matches(self):
+        expected_main = UPSTREAM_SHA + "\trefs/heads/main\n"
+        backup = FORK_SHA + "\trefs/heads/backup/cdrive-20260919/main\n"
+        for output in (
+            "",
+            backup,
+            backup + expected_main,
+            expected_main + backup,
+            expected_main + expected_main,
+            "not-a-sha\trefs/heads/main\n",
+            UPSTREAM_SHA + "\trefs/heads/other\n",
+            UPSTREAM_SHA + " refs/heads/main\n",
+        ):
+            with self.subTest(output=output), mock.patch.object(
+                candidate, "git",
+                return_value=SimpleNamespace(stdout=output, returncode=0),
+            ), self.assertRaises(candidate.CandidateBlocked):
+                candidate.read_exact_remote_main(
+                    Path("/tmp/synthetic-repo"), "upstream"
+                )
+
+    def test_remote_main_invalid_identity_blocks_before_network(self):
+        with mock.patch.object(candidate, "git") as called:
+            with self.assertRaisesRegex(
+                    candidate.CandidateBlocked, "remote identity"):
+                candidate.read_exact_remote_main(Path("/tmp/synthetic"), "other")
+        called.assert_not_called()
+
     def test_fast_forward_state_is_explicitly_unsupported(self):
         with self.assertRaisesRegex(candidate.CandidateBlocked, "unsupported"):
             candidate.require_supported_staging_disposition("fast-forward-only")
@@ -74,9 +117,11 @@ class CandidateEntryPointTests(unittest.TestCase):
                         return SimpleNamespace(stdout=candidate.FORK_URL + "\n", returncode=0)
                     if args[2] == "upstream":
                         return SimpleNamespace(stdout=candidate.UPSTREAM_URL + "\n", returncode=0)
-                if args[:2] == ("ls-remote", "--heads"):
+                if args[:3] == ("ls-remote", "--exit-code", "--heads"):
+                    self.assertEqual(args[4], "refs/heads/main")
+                    self.assertIn(args[3], ("fork", "upstream"))
                     return SimpleNamespace(
-                        stdout=(FORK_SHA if args[2] == "fork" else UPSTREAM_SHA)
+                        stdout=(FORK_SHA if args[3] == "fork" else UPSTREAM_SHA)
                         + "\trefs/heads/main\n",
                         returncode=0,
                     )
