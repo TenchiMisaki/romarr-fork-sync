@@ -61,6 +61,26 @@ class ArtifactTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify(archive,receipt,base/"extract")
 
+    def test_duplicate_or_ambiguous_member_rejected(self):
+        for duplicate_name in (
+            "romarr/app.py", "./romarr/app.py", "romarr\\app.py"
+        ):
+            with self.subTest(member=duplicate_name):
+                with tempfile.TemporaryDirectory() as tmp:
+                    base=Path(tmp)
+                    archive,receipt=self.make_fixture(base)
+                    with tarfile.open(archive,"a") as tar:
+                        payload=BytesIO(b"unexpected")
+                        entry=tarfile.TarInfo(duplicate_name)
+                        entry.size=len(payload.getvalue())
+                        tar.addfile(entry,payload)
+                    data=json.loads(receipt.read_text(encoding="utf-8"))
+                    data["archive_sha256"]=hashlib.sha256(archive.read_bytes()).hexdigest()
+                    receipt.write_text(json.dumps(data),encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        verify(archive,receipt,base/"extract")
+                    self.assertFalse((base/"extract").exists())
+
     def test_existing_target_not_overwritten(self):
         with tempfile.TemporaryDirectory() as tmp:
             base=Path(tmp)
