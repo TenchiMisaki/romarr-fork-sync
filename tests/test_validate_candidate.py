@@ -30,6 +30,28 @@ def response(repository, sha):
 
 
 class CandidateEntryPointTests(unittest.TestCase):
+    def test_git_workspace_process_ignores_inherited_repository_overrides(self):
+        unsafe = {
+            "GIT_DIR": "/wrong/repo",
+            "GIT_WORK_TREE": "/wrong/worktree",
+            "GIT_INDEX_FILE": "/wrong/index",
+            "GIT_COMMON_DIR": "/wrong/common",
+            "GIT_OBJECT_DIRECTORY": "/wrong/objects",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES": "/wrong/alternates",
+            "GIT_NAMESPACE": "wrong",
+            "GIT_CEILING_DIRECTORIES": "/wrong",
+        }
+        with (mock.patch.dict(os.environ, {**unsafe, "ROMARR_READ_TOKEN": "sensitive"}),
+              mock.patch.object(candidate.subprocess, "run",
+                  return_value=SimpleNamespace(stdout="", returncode=0)) as call):
+            candidate.git(Path("/tmp/synthetic-repo"), "status")
+        actual = call.call_args.kwargs["env"]
+        for key in unsafe:
+            self.assertNotIn(key, actual)
+        self.assertNotIn("ROMARR_READ_TOKEN", actual)
+        self.assertEqual(actual["GIT_TERMINAL_PROMPT"], "0")
+        self.assertEqual(call.call_args.kwargs["cwd"], Path("/tmp/synthetic-repo"))
+
     def test_fast_forward_state_is_explicitly_unsupported(self):
         with self.assertRaisesRegex(candidate.CandidateBlocked, "unsupported"):
             candidate.require_supported_staging_disposition("fast-forward-only")
