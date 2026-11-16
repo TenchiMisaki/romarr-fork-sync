@@ -12,6 +12,8 @@ on:
       - tests/test_merge_policy.py
       - scripts/source_integrity.py
       - tests/test_source_integrity.py
+      - scripts/source_snapshot_gate.py
+      - tests/test_source_snapshot_gate.py
       - scripts/adjudicate_scan.py
       - tests/test_adjudicate_scan.py
       - scripts/package_candidate.py
