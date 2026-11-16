@@ -6,6 +6,8 @@ Only regular, SHA-named files are created outside the source checkout; original
 filenames, source hooks and candidate code are never executed.
 """
 import argparse
+import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -61,17 +63,19 @@ def enumerate_blobs(source, base, head):
             if size > MAX_BLOB:
                 raise ValueError("Git blob exceeds scan limit; fail closed")
             blobs.append((expected, size))
-    if not blobs or sum(size for _, size in blobs) > MAX_TOTAL:
-        raise ValueError("No outgoing blobs or scan limit exceeded")
+    if sum(size for _, size in blobs) > MAX_TOTAL:
+        raise ValueError("Outgoing Git blob scan limit exceeded")
     return blobs
 
 
-def export(source, base, head, dest):
-    source, dest = Path(source).resolve(), Path(dest)
-    if not source.is_dir() or dest.exists() or not dest.parent.is_dir():
-        raise ValueError("Invalid source or preexisting blob output directory")
+def export(source, base, head, dest, manifest):
+    source, dest, manifest = Path(source).resolve(), Path(dest), Path(manifest)
+    if (not source.is_dir() or dest.exists() or not dest.parent.is_dir()
+            or manifest.exists() or not manifest.parent.is_dir()):
+        raise ValueError("Invalid source or preexisting blob scan output")
     blobs = enumerate_blobs(source, base, head)
     dest.mkdir(mode=0o700)
+    inventory = []
     for oid, size in blobs:
         target = dest / (oid + ".txt")
         with target.open("xb") as stream:
@@ -80,18 +84,34 @@ def export(source, base, head, dest):
                            stderr=subprocess.PIPE, timeout=90, check=True)
         if target.stat().st_size != size:
             raise ValueError("Extracted Git blob size mismatch")
+        # A known synthetic token at the END proves the pinned scanner actually
+        # processed this specific blob. MIME/archive-skipped inputs have no
+        # canary finding and are rejected even if the scanner exits zero.
+        line = 2
+        with target.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                line += chunk.count(b"\n")
+        token = hashlib.sha256(("ROMARR-v2-scan:" + oid).encode("ascii")).hexdigest()[:36]
+        with target.open("ab") as stream:
+            stream.write(b"\nhistory_scan_canary = ghp_" + token.encode("ascii") + b"\n")
+        inventory.append({"oid": oid, "line": line})
+    # Scanner report and inventory stay outside the scanning mount.
+    with manifest.open("x", encoding="utf-8") as stream:
+        json.dump({"head": head, "blobs": inventory}, stream, sort_keys=True)
+        stream.write("\n")
     print("PASS: exported %d unique reachable outgoing Git blobs for trusted scan" % len(blobs))
     print("Source HEAD: " + head)
+    print("Blob scan coverage: requires one distinct scanner canary finding per blob")
     print("Original paths and blob contents: not logged")
 
 
 def main():
     parser = argparse.ArgumentParser()
-    for flag in ("source", "base", "head", "dest"):
+    for flag in ("source", "base", "head", "dest", "manifest"):
         parser.add_argument("--" + flag, required=True)
     args = parser.parse_args()
     try:
-        export(args.source, args.base, args.head, args.dest)
+        export(args.source, args.base, args.head, args.dest, args.manifest)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         print("BLOCKED: outgoing history blob export failed: " + type(error).__name__)
         sys.exit(2)
