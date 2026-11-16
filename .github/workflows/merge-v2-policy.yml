@@ -15,6 +15,7 @@ on:
       - scripts/adjudicate_scan.py
       - tests/test_adjudicate_scan.py
       - scripts/package_candidate.py
+      - ci/Dockerfile.candidate-tests
       - tests/test_package_export_attrs.py
       - scripts/verify_candidate_artifact.py
       - tests/test_candidate_artifact.py
@@ -88,8 +89,13 @@ jobs:
     # runs the complete candidate, Docker, Windows and transfer acceptance.
     # An older-head full pass never validates a newer draft head.
     if: ${{ github.event_name == 'workflow_dispatch' || github.event.pull_request.draft == false }}
+    outputs:
+      candidate_sha: ${{ steps.pin.outputs.candidate_sha }}
+      candidate_tree_sha: ${{ steps.pin.outputs.candidate_tree_sha }}
+      fork_sha: ${{ steps.pin.outputs.fork_sha }}
+      upstream_sha: ${{ steps.pin.outputs.upstream_sha }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
         with:
@@ -104,6 +110,26 @@ jobs:
           python3 scripts/validate_candidate.py
           --workspace "$RUNNER_TEMP/romarr-v2-candidate"
           --manifest "$RUNNER_TEMP/romarr-v2-manifest.json"
+      - name: Pin prepared candidate identity before untrusted source execution
+        id: pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, re
+          with open(os.environ["RUNNER_TEMP"] + "/romarr-v2-manifest.json", encoding="utf-8") as stream:
+              manifest = json.load(stream)
+          if manifest.get("disposition") != "merge-candidate":
+              raise SystemExit("BLOCKED: staging requires exact two-parent merge candidate")
+          if manifest.get("remote_write") is not False or manifest.get("promotion_authorized") is not False:
+              raise SystemExit("BLOCKED: prepared source claims publication authority")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              for key in ("candidate_sha", "candidate_tree_sha", "fork_sha", "upstream_sha"):
+                  sha = manifest.get(key)
+                  if not isinstance(sha, str) or not re.fullmatch("[0-9a-f]{40}", sha):
+                      raise SystemExit("BLOCKED: invalid pinned source identity: " + key)
+                  out.write(key + "=" + sha + "\n")
+          PY
       - name: Scan candidate tree and classify exact known public test vectors
         shell: bash
         run: |
@@ -135,28 +161,37 @@ jobs:
             -v "$RUNNER_TEMP/romarr-v2-candidate:/source:ro" \
             ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:b109bc5f8f76a38196a3e413704fc5b9e3c32360bce4e4b603bd6f45b3721dbb \
             git --redact --log-opts="--all $BASE_SHA..HEAD" /source
-      - name: Install candidate source test prerequisites
-        working-directory: ${{ runner.temp }}/romarr-v2-candidate
+      - name: Run candidate Python tests without controller checkout or credentials
+        shell: bash
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt pytest "mcp==1.30.0"
-          python -m pip install "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/b0c7885c057730c42608c5570359166128bbe3eb.tar.gz"
-      - name: Run shared-time monkeypatch regression in isolated Python process
-        working-directory: ${{ runner.temp }}/romarr-v2-candidate
-        run: >-
-          python -m pytest -q
-          tests/test_retained_collection.py::test_manually_stopped_torrent_after_resume_fails_without_polling
-      - name: Isolate manual update-check network-count concurrency regression
-        working-directory: ${{ runner.temp }}/romarr-v2-candidate
-        run: >-
-          python -m pytest -q
-          tests/test_update_check_status.py::test_in_flight_manual_check_returns_busy_without_second_request
-      - name: Run remaining merged-source offline Python tests
-        working-directory: ${{ runner.temp }}/romarr-v2-candidate
-        run: >-
-          python -m pytest tests/ -q
-          --deselect=tests/test_retained_collection.py::test_manually_stopped_torrent_after_resume_fails_without_polling
-          --deselect=tests/test_update_check_status.py::test_in_flight_manual_check_returns_busy_without_second_request
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = 'TenchiMisaki/romarr-fork-sync'
+          test "$RUNNER_OS" = Linux
+          test -f "$GITHUB_WORKSPACE/ci/Dockerfile.candidate-tests"
+          test -d "$RUNNER_TEMP/romarr-v2-candidate"
+          mkdir -p "$RUNNER_TEMP/romarr-v2-trusted-image"
+          cp "$GITHUB_WORKSPACE/ci/Dockerfile.candidate-tests" "$RUNNER_TEMP/romarr-v2-trusted-image/Dockerfile"
+          docker build --progress=plain --tag romarr-v2-source-tests:staging "$RUNNER_TEMP/romarr-v2-trusted-image"
+          name="romarr-v2-source-tests"
+          trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+          docker run --detach --name "$name" --network bridge \
+            --cap-drop ALL --security-opt no-new-privileges \
+            --mount "type=bind,source=$RUNNER_TEMP/romarr-v2-candidate,target=/source,readonly" \
+            --workdir /source romarr-v2-source-tests:staging sleep infinity >/dev/null
+          # Install candidate-declared dependencies only INSIDE the container.
+          # This phase has network access but no private controller files or token.
+          docker exec "$name" python -m pip install --no-cache-dir -r /source/requirements.txt
+          docker network disconnect bridge "$name"
+          test "$(docker inspect --format '{{json .NetworkSettings.Networks}}' "$name")" = '{}'
+          echo 'PASS: test container has no network and no controller checkout/token mount'
+          docker exec "$name" python -m pytest -q \
+            tests/test_retained_collection.py::test_manually_stopped_torrent_after_resume_fails_without_polling
+          docker exec "$name" python -m pytest -q \
+            tests/test_update_check_status.py::test_in_flight_manual_check_returns_busy_without_second_request
+          docker exec "$name" python -m pytest tests/ -q \
+            --deselect=tests/test_retained_collection.py::test_manually_stopped_torrent_after_resume_fails_without_polling \
+            --deselect=tests/test_update_check_status.py::test_in_flight_manual_check_returns_busy_without_second_request
+          echo 'PASS: complete tested source isolated; no host source writes'
       - name: Recheck exact tested tree and package read-only source
         run: >-
           python3 scripts/package_candidate.py
@@ -170,6 +205,13 @@ jobs:
           --source "$RUNNER_TEMP/romarr-v2-candidate"
           --receipt "$RUNNER_TEMP/romarr-v2-receipt.json"
           --bundle "$RUNNER_TEMP/romarr-v2-candidate.bundle"
+      - name: Package trusted controller verifiers for checkout-free consumers
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/romarr-v2-trusted"
+          cp "$GITHUB_WORKSPACE/scripts/verify_candidate_artifact.py" "$RUNNER_TEMP/romarr-v2-trusted/verify_candidate_artifact.py"
+          cp "$GITHUB_WORKSPACE/scripts/verified_git_bundle.py" "$RUNNER_TEMP/romarr-v2-trusted/verified_git_bundle.py"
       - name: Upload verified source only after scanner and tests passed
         uses: actions/upload-artifact@v4
         with:
@@ -181,6 +223,7 @@ jobs:
             ${{ runner.temp }}/romarr-v2-source.tar
             ${{ runner.temp }}/romarr-v2-receipt.json
             ${{ runner.temp }}/romarr-v2-candidate.bundle
+            ${{ runner.temp }}/romarr-v2-trusted/
       - name: Report source identity and limits
         if: always()
         run: |
@@ -192,19 +235,15 @@ jobs:
     needs: [policy, candidate]
     runs-on: ubuntu-24.04
     timeout-minutes: 55
-    permissions:
-      contents: read
+    permissions: {}
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: romarr-v2-verified-source
           path: ${{ runner.temp }}/romarr-v2-artifact
       - name: Verify archive digest and extract without traversal
         run: >-
-          python3 scripts/verify_candidate_artifact.py
+          python3 "$RUNNER_TEMP/romarr-v2-artifact/romarr-v2-trusted/verify_candidate_artifact.py"
           --bundle "$RUNNER_TEMP/romarr-v2-artifact/romarr-v2-source.tar"
           --receipt "$RUNNER_TEMP/romarr-v2-artifact/romarr-v2-receipt.json"
           --dest "$RUNNER_TEMP/romarr-v2-source"
@@ -272,12 +311,8 @@ jobs:
     needs: [policy, candidate]
     runs-on: windows-latest
     timeout-minutes: 55
-    permissions:
-      contents: read
+    permissions: {}
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
@@ -292,7 +327,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          python scripts/verify_candidate_artifact.py --bundle "$env:RUNNER_TEMP/romarr-v2-artifact/romarr-v2-source.tar" --receipt "$env:RUNNER_TEMP/romarr-v2-artifact/romarr-v2-receipt.json" --dest "$env:RUNNER_TEMP/romarr-v2-source"
+          python "$env:RUNNER_TEMP/romarr-v2-artifact/romarr-v2-trusted/verify_candidate_artifact.py" --bundle "$env:RUNNER_TEMP/romarr-v2-artifact/romarr-v2-source.tar" --receipt "$env:RUNNER_TEMP/romarr-v2-artifact/romarr-v2-receipt.json" --dest "$env:RUNNER_TEMP/romarr-v2-source"
           if ($LASTEXITCODE -ne 0) { throw 'Artifact integrity or source containment failed.' }
       - name: Verify native Windows launcher with Python 3.13
         shell: pwsh
@@ -358,21 +393,21 @@ jobs:
     if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    permissions:
-      contents: read
+    permissions: {}
     steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: romarr-v2-verified-source
           path: ${{ runner.temp }}/romarr-v2-artifact
       - name: Independently verify exact tested commit without checkout or push
         run: >-
-          python3 scripts/verified_git_bundle.py verify
+          python3 "$RUNNER_TEMP/romarr-v2-artifact/romarr-v2-trusted/verified_git_bundle.py" verify
           --receipt "$RUNNER_TEMP/romarr-v2-artifact/romarr-v2-receipt.json"
           --bundle "$RUNNER_TEMP/romarr-v2-artifact/romarr-v2-candidate.bundle"
+          --expected-candidate "${{ needs.candidate.outputs.candidate_sha }}"
+          --expected-tree "${{ needs.candidate.outputs.candidate_tree_sha }}"
+          --expected-fork "${{ needs.candidate.outputs.fork_sha }}"
+          --expected-upstream "${{ needs.candidate.outputs.upstream_sha }}"
       - name: Confirm staging has zero publication authority
         shell: bash
         run: |
