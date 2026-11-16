@@ -120,21 +120,24 @@ def export_paths(source, base, head, raw_dir, raw_manifest, dest, manifest):
     dest.mkdir(mode=0o700)
     inventory = []
     used = 0
-    for oid, path in aliases:
+    for alias_index, (oid, path) in enumerate(aliases):
         original = raw_dir / (oid + ".txt")
         if not original.is_file() or original.is_symlink():
             raise ValueError("Raw historical blob missing")
         used += original.stat().st_size
         if used > MAX_TOTAL:
             raise ValueError("Historical path scan exceeds byte limit")
-        target = dest / oid / path
+        # Every alias owns a separate namespace: a historical file can later
+        # become a directory (e.g., settings.tf -> settings.tf/child.tf).
+        alias_rel = oid + "/" + str(alias_index) + "/" + path
+        target = dest / alias_rel
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         # Each target is created exactly once; existing paths and type conflicts block.
         with original.open("rb") as src, target.open("xb") as dst:
             shutil.copyfileobj(src, dst, length=1024 * 1024)
         if target.stat().st_size != original.stat().st_size:
             raise ValueError("Historical path scan copy mismatch")
-        inventory.append({"oid": oid, "file": oid + "/" + path, "line": known[oid]})
+        inventory.append({"oid": oid, "file": alias_rel, "line": known[oid]})
     with manifest.open("x", encoding="utf-8") as stream:
         json.dump({"head": head, "blobs": inventory}, stream, sort_keys=True)
         stream.write("\n")
