@@ -71,6 +71,14 @@ Status: **staged only**. This branch and PR must not change the installed
   **Latest-head execution result: NOT VERIFIED at the time of this note.**
   Inputs are untrusted claims; independently verified live data and
   evidence binding are still needed in an eventual privileged publisher.
+- Notification policy now includes an explicit delivery-receipt state transition.
+  [Run 43790805601](https://github.com/TenchiMisaki/romarr-fork-sync/actions/runs/43790805601)
+  verified **90/90 pure policy tests PASS** at controller
+  `cf9043ee0f665bdb0faa1fcc792d0447d0c7d456`. Tested negative
+  paths include failed send, missing receipt, changed refs, expired/rolled-back
+  clock, failed recovery delivery, stale decisions and invalid timestamp types.
+  This is **not** an installed notification scheduler; external delivery receipts,
+  secure durable state/locking and atomic persistence remain **NOT TESTED**.
 - GitHub fork-main fast-forward-only scheduler remains the only installed
   path, with its original scope and existing failure behavior. The staging
   PR does not enable a replacement unattended scheduler.
