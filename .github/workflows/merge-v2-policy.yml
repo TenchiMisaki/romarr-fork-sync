@@ -153,6 +153,57 @@ jobs:
           cp "$GITHUB_WORKSPACE/ci/gitleaks-trusted.toml" "$RUNNER_TEMP/romarr-v2-scanner-trusted/config.toml"
           : > "$RUNNER_TEMP/romarr-v2-scanner-trusted/.gitleaksignore"
           chmod 0444 "$RUNNER_TEMP/romarr-v2-scanner-trusted/config.toml" "$RUNNER_TEMP/romarr-v2-scanner-trusted/.gitleaksignore"
+      - name: Prove pinned trusted scanner catches a deleted, diff-suppressed synthetic token
+        shell: bash
+        run: |
+          set -euo pipefail
+          TEST_DIR="$(mktemp -d "$RUNNER_TEMP/romarr-v2-canary-XXXXXXXX")"
+          trap 'rm -rf -- "$TEST_DIR"' EXIT
+          REPO="$TEST_DIR/repo"
+          mkdir -p "$REPO" "$TEST_DIR/report"
+          git -C "$REPO" init -q
+          git -C "$REPO" config user.name 'Isolated Scanner Test'
+          git -C "$REPO" config user.email 'scanner-test@example.invalid'
+          printf 'baseline\n' > "$REPO/base.txt"
+          git -C "$REPO" add .
+          git -C "$REPO" commit -qm 'base'
+          BASE="$(git -C "$REPO" rev-parse HEAD)"
+          printf '*.txt -diff\n' > "$REPO/.gitattributes"
+          # Credential-shaped but nonfunctional, synthetic canary; never log it.
+          printf 'token = "ghp_%s"\n' 'wA9mK2pLxN4vRtQzY6bC8dEfGhJlM0oPq1rS' > "$REPO/history.txt"
+          git -C "$REPO" add .
+          git -C "$REPO" commit -qm 'add synthetic history canary'
+          git -C "$REPO" rm -q history.txt
+          git -C "$REPO" commit -qm 'delete canary before tip'
+          HEAD_SHA="$(git -C "$REPO" rev-parse HEAD)"
+          python3 scripts/materialize_history_blobs.py \
+            --source "$REPO" --base "$BASE" --head "$HEAD_SHA" \
+            --dest "$TEST_DIR/blobs"
+          set +e
+          docker run --rm --network none --read-only \
+            -v "$TEST_DIR/blobs:/source:ro" \
+            -v "$TEST_DIR/report:/report" \
+            -v "$RUNNER_TEMP/romarr-v2-scanner-trusted:/trusted:ro" \
+            ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:b109bc5f8f76a38196a3e413704fc5b9e3c32360bce4e4b603bd6f45b3721dbb \
+            dir --redact --config /trusted/config.toml --gitleaks-ignore-path /trusted \
+            --ignore-gitleaks-allow --report-format json --report-path /report/canary.json /source \
+            > "$TEST_DIR/report/scanner.log" 2>&1
+          SCAN_EXIT="$?"
+          set -e
+          if [[ "$SCAN_EXIT" != '1' ]]; then
+            echo 'BLOCKED: trusted scanner did not report the synthetic history secret'
+            exit 2
+          fi
+          python3 - "$TEST_DIR/report/canary.json" <<'PY'
+          import json, pathlib, sys
+          findings = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))
+          if not isinstance(findings, list) or not any(
+              isinstance(item, dict) and item.get('RuleID') == 'github-pat'
+              for item in findings
+          ):
+              raise SystemExit('BLOCKED: missing expected github-pat canary detection')
+          print('PASS: actual pinned scanner rejects deleted, diff-hidden synthetic history token')
+          PY
       - name: Scan candidate tree and classify exact known public test vectors
         shell: bash
         run: |
