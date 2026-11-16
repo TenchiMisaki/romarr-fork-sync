@@ -1,6 +1,8 @@
 """Synthetic offline Git-object evidence tests: no GitHub token or remote push."""
 import json
 import subprocess
+import os
+from unittest import mock
 import tempfile
 from pathlib import Path
 import unittest
@@ -8,9 +10,21 @@ import unittest
 from scripts.verified_git_bundle import BundleBlocked, create_bundle, inspect_bundle
 
 
+GIT_OVERRIDE_VARS = frozenset((
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE", "GIT_CEILING_DIRECTORIES",
+    "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE",
+))
+
+
+def clean_git_env():
+    return {k: v for k, v in os.environ.items() if k not in GIT_OVERRIDE_VARS}
+
+
 def run(root, *args):
     result = subprocess.run(["git", *args], cwd=root, capture_output=True,
-                            text=True, timeout=30, check=True)
+                            text=True, env=clean_git_env(), timeout=30, check=True)
     return result.stdout.strip()
 
 
@@ -48,6 +62,13 @@ def build_case(root):
 
 
 class BundleTransportTests(unittest.TestCase):
+    def setUp(self):
+        # Preserve the caller's environment; imported Git functions run inside this scope.
+        patcher = mock.patch.dict(os.environ, clean_git_env(), clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+
     def test_bundle_roundtrip_without_checkout(self):
         with tempfile.TemporaryDirectory() as path:
             root = Path(path)
