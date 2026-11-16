@@ -4,8 +4,6 @@ The result certifies only the inspected ruleset data. Classic branch protection,
 required status checks, actual write permission and the allowed mutation are
 independent and MUST NOT be inferred from an active ruleset alone.
 """
-from urllib.parse import urlsplit
-
 RULESET_ID = 27294472
 REPOSITORY = "TenchiMisaki/romarr"
 TARGET = "refs/heads/main"
