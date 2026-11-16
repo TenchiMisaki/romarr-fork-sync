@@ -170,6 +170,12 @@ def inspect(source, before, after):
         current = tree(source, commit.decode("ascii"))
         if not baseline_workflows.issubset(current):
             raise PreflightBlocked("Outgoing workflow deletion requires review")
+        # A restricted baseline path can be removed and later restored, so
+        # inspect its deletion in EVERY outgoing tree, not just the final tip.
+        # Ordinary deleted files remain permitted; inspect_path applies the
+        # same sensitive-name/mode rules used for outgoing modifications.
+        for deleted_path in baseline.keys() - current.keys():
+            inspect_path(deleted_path, baseline[deleted_path], new_file=False)
         for path, metadata in current.items():
             inspected += 1
             if inspected > MAX_RECORDS:
