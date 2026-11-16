@@ -1,0 +1,137 @@
+"""Synthetic offline Git-object evidence tests: no GitHub token or remote push."""
+import json
+import subprocess
+import tempfile
+from pathlib import Path
+import unittest
+
+from scripts.verified_git_bundle import BundleBlocked, create_bundle, inspect_bundle
+
+
+def run(root, *args):
+    result = subprocess.run(["git", *args], cwd=root, capture_output=True,
+                            text=True, timeout=30, check=True)
+    return result.stdout.strip()
+
+
+def build_case(root):
+    repo = root / "source"
+    repo.mkdir()
+    run(repo, "init", "-b", "main")
+    run(repo, "config", "user.email", "synthetic@example.invalid")
+    run(repo, "config", "user.name", "Synthetic test")
+    (repo / "base.txt").write_text("base", encoding="utf-8")
+    run(repo, "add", "base.txt")
+    run(repo, "commit", "-m", "base")
+    run(repo, "branch", "upstream")
+    (repo / "fork.txt").write_text("fork", encoding="utf-8")
+    run(repo, "add", "fork.txt")
+    run(repo, "commit", "-m", "fork")
+    fork = run(repo, "rev-parse", "HEAD")
+    run(repo, "checkout", "upstream")
+    (repo / "upstream.txt").write_text("upstream", encoding="utf-8")
+    run(repo, "add", "upstream.txt")
+    run(repo, "commit", "-m", "upstream")
+    upstream = run(repo, "rev-parse", "HEAD")
+    run(repo, "checkout", "main")
+    run(repo, "merge", "--no-ff", "--no-edit", upstream)
+    sha = run(repo, "rev-parse", "HEAD")
+    tree = run(repo, "rev-parse", "HEAD^{tree}")
+    receipt = root / "receipt.json"
+    receipt.write_text(json.dumps({
+        "fork_sha": fork, "upstream_sha": upstream,
+        "candidate_sha": sha, "candidate_tree_sha": tree,
+        "disposition": "merge-candidate",
+        "promotion_authorized": False, "remote_write": False,
+    }), encoding="utf-8")
+    return repo, receipt, root / "candidate.bundle"
+
+
+class BundleTransportTests(unittest.TestCase):
+    def test_bundle_roundtrip_without_checkout(self):
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            repo, receipt, bundle = build_case(root)
+            create_bundle(repo, receipt, bundle)
+            result = inspect_bundle(bundle, receipt)
+            self.assertEqual(result["candidate_sha"], run(repo, "rev-parse", "HEAD"))
+
+    def test_changed_bytes_block(self):
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            repo, receipt, bundle = build_case(root)
+            create_bundle(repo, receipt, bundle)
+            with bundle.open("ab") as writer:
+                writer.write(b"corrupt")
+            with self.assertRaises(BundleBlocked):
+                inspect_bundle(bundle, receipt)
+
+    def test_modified_parent_receipt_blocks(self):
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            repo, receipt, bundle = build_case(root)
+            create_bundle(repo, receipt, bundle)
+            data = json.loads(receipt.read_text(encoding="utf-8"))
+            data["upstream_sha"] = "0" * 40
+            receipt.write_text(json.dumps(data), encoding="utf-8")
+            with self.assertRaises(BundleBlocked):
+                inspect_bundle(bundle, receipt)
+
+    def test_modified_tree_receipt_blocks(self):
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            repo, receipt, bundle = build_case(root)
+            create_bundle(repo, receipt, bundle)
+            data = json.loads(receipt.read_text(encoding="utf-8"))
+            data["candidate_tree_sha"] = "1" * 40
+            receipt.write_text(json.dumps(data), encoding="utf-8")
+            with self.assertRaises(BundleBlocked):
+                inspect_bundle(bundle, receipt)
+
+    def test_missing_bundle_blocks(self):
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            _, receipt, bundle = build_case(root)
+            with self.assertRaises(BundleBlocked):
+                inspect_bundle(bundle, receipt)
+
+    def test_nonmerge_branch_blocks(self):
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            repo, receipt, bundle = build_case(root)
+            data = json.loads(receipt.read_text(encoding="utf-8"))
+            data["disposition"] = "ahead-noop"
+            receipt.write_text(json.dumps(data), encoding="utf-8")
+            with self.assertRaises(BundleBlocked):
+                create_bundle(repo, receipt, bundle)
+
+    def test_preexisting_bundle_is_not_overwritten(self):
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            repo, receipt, bundle = build_case(root)
+            bundle.write_text("protected", encoding="utf-8")
+            with self.assertRaises(BundleBlocked):
+                create_bundle(repo, receipt, bundle)
+            self.assertEqual(bundle.read_text(), "protected")
+
+    def test_changed_tracked_source_blocks(self):
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            repo, receipt, bundle = build_case(root)
+            (repo / "fork.txt").write_text("modified", encoding="utf-8")
+            with self.assertRaises(BundleBlocked):
+                create_bundle(repo, receipt, bundle)
+
+    def test_no_remote_write_flag_allowed(self):
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            repo, receipt, bundle = build_case(root)
+            data = json.loads(receipt.read_text(encoding="utf-8"))
+            data["promotion_authorized"] = True
+            receipt.write_text(json.dumps(data), encoding="utf-8")
+            with self.assertRaises(BundleBlocked):
+                create_bundle(repo, receipt, bundle)
+
+
+if __name__ == "__main__":
+    unittest.main()
