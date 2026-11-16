@@ -38,6 +38,8 @@ class CandidateEntryPointTests(unittest.TestCase):
 
             def fake_git(directory, *args, **kwargs):
                 git_history.append(args)
+                if args[:2] == ("remote", "add") and args[2:] == ("upstream", candidate.UPSTREAM_URL):
+                    return SimpleNamespace(stdout="", returncode=0)
                 if args[:2] == ("remote", "get-url"):
                     if args[2] == "fork":
                         return SimpleNamespace(stdout=candidate.FORK_URL + "\n", returncode=0)
