@@ -63,6 +63,33 @@ class FastForwardPathTests(unittest.TestCase):
         with self.assertRaisesRegex(PreflightBlocked, "Sensitive"):
             inspect(self.repo, self.base, head)
 
+
+    def test_deleted_sensitive_baseline_path_needs_review(self):
+        self.write(".env", "synthetic=not-a-secret\\n")
+        self.base = self.commit("restricted path already in fork baseline")
+        (self.repo / ".env").unlink()
+        self.write("docs/note.md", "ordinary outgoing file\\n")
+        head = self.commit("delete preexisting sensitive path")
+        with self.assertRaisesRegex(PreflightBlocked, "Sensitive"):
+            inspect(self.repo, self.base, head)
+
+    def test_temporarily_deleted_baseline_path_needs_review(self):
+        self.write(".env", "synthetic=not-a-secret\\n")
+        self.base = self.commit("restricted baseline")
+        (self.repo / ".env").unlink()
+        self.commit("temporarily delete restricted baseline")
+        self.write(".env", "synthetic=not-a-secret\\n")
+        head = self.commit("restore restricted path before tip")
+        with self.assertRaisesRegex(PreflightBlocked, "Sensitive"):
+            inspect(self.repo, self.base, head)
+
+    def test_deletion_of_ordinary_baseline_file_is_allowed(self):
+        (self.repo / "README.md").unlink()
+        self.write("docs/note.md", "ordinary outgoing file\\n")
+        head = self.commit("normal removal and note addition")
+        self.assertEqual(inspect(self.repo, self.base, head),
+                         {"commits": 1, "changed_file_versions": 1})
+
     def test_changed_workflow_needs_review(self):
         self.write(".github/workflows/publish.yml", "name: restricted\n")
         head = self.commit("introduce workflow")
