@@ -148,7 +148,17 @@ def main():
             "merge", "--no-ff", "--no-edit", upstream, timeout=240, allow_failure=True,
         )
         if outcome.returncode:
-            raise CandidateBlocked("Actual merge conflict or merge operation failed")
+            conflicts = git(workspace, "diff", "--name-only", "--diff-filter=U", allow_failure=True)
+            conflicted_paths = [line for line in conflicts.stdout.splitlines() if line][:30]
+            if conflicted_paths:
+                print("Unmerged source paths: " + ", ".join(conflicted_paths), flush=True)
+                raise CandidateBlocked("Actual merge conflict; preserving both source refs")
+            # Git itself can report unrelated setup/identity errors; do not
+            # mislabel them as a source-level merge conflict.
+            diagnostic = outcome.stderr.strip().splitlines()
+            if diagnostic:
+                print("Git merge diagnostic: " + diagnostic[-1][:240], flush=True)
+            raise CandidateBlocked(f"Git merge command failed (exit {outcome.returncode}); no conflicts detected")
         candidate = ref(workspace, "HEAD")
         parents = git(workspace, "rev-list", "--parents", "-n", "1", "HEAD").stdout.strip().split()
         if parents != [candidate, fork, upstream]:
