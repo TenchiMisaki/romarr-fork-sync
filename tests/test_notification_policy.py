@@ -67,6 +67,11 @@ class NotificationPolicyTests(unittest.TestCase):
     def test_missing_epoch_blocks(self):
         with self.assertRaises(NotificationBlocked): decide(event(),None,None)
 
+    def test_non_string_outcomes_raise_declared_exception(self):
+        for bad in ([], {}, set(), None):
+            with self.subTest(outcome=bad), self.assertRaises(NotificationBlocked):
+                decide(event(bad), None, 200)
+
     def test_unrecognized_error_blocks(self):
         with self.assertRaises(NotificationBlocked): decide(event("WHATEVER"),None,200)
 
