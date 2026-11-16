@@ -1,6 +1,6 @@
 """Same-failure email suppression: deterministic, no side effects."""
 import unittest
-from scripts.notification_policy import NotificationBlocked, decide
+from scripts.notification_policy import NotificationBlocked, decide, receipt_transition
 
 A = "a" * 40
 B = "b" * 40
@@ -69,6 +69,78 @@ class NotificationPolicyTests(unittest.TestCase):
 
     def test_unrecognized_error_blocks(self):
         with self.assertRaises(NotificationBlocked): decide(event("WHATEVER"),None,200)
+
+
+class NotificationReceiptTests(unittest.TestCase):
+    def test_alert_delivery_receipt_enables_repeat_dedup(self):
+        ev = event()
+        choice = decide(ev, None, 100)
+        saved = receipt_transition(ev, None, choice, 100, True)
+        self.assertTrue(saved["alert_delivered"])
+        self.assertEqual(decide(ev, saved, 200)["action"], "SUPPRESS_REPEAT")
+
+    def test_failed_send_never_suppresses(self):
+        ev = event()
+        choice = decide(ev, None, 100)
+        saved = receipt_transition(ev, None, choice, 100, False)
+        self.assertIsNone(saved)
+        self.assertEqual(decide(ev, saved, 200)["action"], "ALERT")
+
+    def test_recovery_receipt_clears_failure(self):
+        failed = event()
+        previous = delivered(failed)
+        resolved = event("IDENTICAL")
+        choice = decide(resolved, previous, 200)
+        self.assertEqual(choice["action"], "RECOVERY")
+        saved = receipt_transition(resolved, previous, choice, 200, True)
+        self.assertFalse(saved["alert_delivered"])
+        self.assertEqual(decide(resolved, saved, 300)["action"], "NO_ALERT")
+
+    def test_failed_recovery_retries(self):
+        previous = delivered(event())
+        resolved = event("IDENTICAL")
+        choice = decide(resolved, previous, 200)
+        saved = receipt_transition(resolved, previous, choice, 200, False)
+        self.assertEqual(decide(resolved, saved, 201)["action"], "RECOVERY")
+
+    def test_suppression_preserves_original_delivery_epoch(self):
+        ev = event()
+        previous = delivered(ev, 100)
+        choice = decide(ev, previous, 200)
+        saved = receipt_transition(ev, previous, choice, 200, False)
+        self.assertEqual(saved["alert_epoch"], 100)
+        self.assertEqual(decide(ev, saved, 100 + 21600)["action"], "ALERT")
+
+    def test_false_delivery_on_no_send_blocks(self):
+        ev = event()
+        previous = delivered(ev)
+        choice = decide(ev, previous, 200)
+        with self.assertRaises(NotificationBlocked):
+            receipt_transition(ev, previous, choice, 200, True)
+
+    def test_stale_decision_blocks(self):
+        ev = event()
+        previous = delivered(ev)
+        choice = decide(ev, previous, 200)
+        with self.assertRaises(NotificationBlocked):
+            receipt_transition(event(upstream=C), previous, choice, 200, False)
+
+    def test_missing_boolean_receipt_blocks(self):
+        ev = event()
+        choice = decide(ev, None, 100)
+        with self.assertRaises(NotificationBlocked):
+            receipt_transition(ev, None, choice, 100, None)
+
+    def test_boolean_timestamp_blocks(self):
+        with self.assertRaises(NotificationBlocked):
+            decide(event(), None, True)
+
+    def test_boolean_prior_timestamp_never_suppresses(self):
+        ev = event()
+        previous = delivered(ev)
+        previous["alert_epoch"] = True
+        self.assertEqual(decide(ev, previous, 200)["action"], "ALERT")
+
 
 
 if __name__ == "__main__":
