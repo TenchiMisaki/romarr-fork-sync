@@ -111,7 +111,10 @@ def classify(upstream_sha, fork_sha, compare):
         return "fast-forward"
     if status == "ahead" and ahead > 0 and behind == 0 and common == upstream_sha:
         return "ahead-noop"
-    if status == "diverged" and ahead > 0 and behind > 0 and upstream_sha != fork_sha and isinstance(common, str) and SHA_RE.fullmatch(common):
+    if (status == "diverged" and ahead > 0 and behind > 0
+            and upstream_sha != fork_sha and isinstance(common, str)
+            and SHA_RE.fullmatch(common)
+            and common not in (upstream_sha, fork_sha)):
         return "diverged-noop"
     if status == "ahead":
         raise SyncBlocked("ahead-only comparison has invalid counts or ancestry")
