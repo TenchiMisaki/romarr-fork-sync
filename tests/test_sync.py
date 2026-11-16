@@ -64,10 +64,6 @@ class ClassificationTests(unittest.TestCase):
             classify(A, B, comparison("behind", None, 2))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ApiRedirectSafetyTests(unittest.TestCase):
     """Verify publisher credentials never follow an HTTP redirect."""
 
@@ -120,3 +116,7 @@ class ApiRedirectSafetyTests(unittest.TestCase):
         with mock.patch("urllib.request.build_opener", return_value=opener):
             with self.assertRaisesRegex(SyncBlocked, "Unexpected GitHub API response URL"):
                 api("GET", "/repos/BlizzHacker/romarr", "test-only-placeholder")
+
+
+if __name__ == "__main__":
+    unittest.main()
