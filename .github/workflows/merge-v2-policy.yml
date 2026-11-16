@@ -206,6 +206,41 @@ jobs:
               raise SystemExit('BLOCKED: missing expected github-pat canary detection')
           print('PASS: actual pinned scanner rejects deleted, diff-hidden synthetic history token')
           PY
+          # Test the known MIME-skip boundary with a PDF-signature blob added
+          # and removed AFTER the previous baseline. This probe must fail closed.
+          PDF_BASE="$(git -C "$REPO" rev-parse HEAD)"
+          printf '%%PDF-1.7\ntoken = "ghp_%s"\n' 'wA9mK2pLxN4vRtQzY6bC8dEfGhJlM0oPq1rS' > "$REPO/opaque.pdf"
+          git -C "$REPO" add opaque.pdf
+          git -C "$REPO" commit -qm 'add synthetic opaque history blob'
+          git -C "$REPO" rm -q opaque.pdf
+          git -C "$REPO" commit -qm 'delete opaque blob before tip'
+          PDF_HEAD="$(git -C "$REPO" rev-parse HEAD)"
+          python3 scripts/materialize_history_blobs.py \
+            --source "$REPO" --base "$PDF_BASE" --head "$PDF_HEAD" \
+            --dest "$TEST_DIR/pdf-blobs" --manifest "$TEST_DIR/report/pdf-inventory.json"
+          set +e
+          docker run --rm --network none --read-only \
+            -v "$TEST_DIR/pdf-blobs:/source:ro" \
+            -v "$TEST_DIR/report:/report" \
+            -v "$RUNNER_TEMP/romarr-v2-scanner-trusted:/trusted:ro" \
+            ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:b109bc5f8f76a38196a3e413704fc5b9e3c32360bce4e4b603bd6f45b3721dbb \
+            dir --redact --config /trusted/config.toml --gitleaks-ignore-path /trusted \
+            --ignore-gitleaks-allow --report-format json --report-path /report/pdf.json /source \
+            > "$TEST_DIR/report/pdf-scanner.log" 2>&1
+          PDF_SCAN_EXIT="$?"
+          set -e
+          set +e
+          python3 scripts/verify_history_scan.py \
+            --inventory "$TEST_DIR/report/pdf-inventory.json" \
+            --report "$TEST_DIR/report/pdf.json" --scanner-exit "$PDF_SCAN_EXIT" \
+            > "$TEST_DIR/report/pdf-verification.log" 2>&1
+          PDF_VERIFY_EXIT="$?"
+          set -e
+          if [[ "$PDF_VERIFY_EXIT" != '2' ]]; then
+            echo 'BLOCKED: opaque historical blob failed to trigger scanner-coverage rejection'
+            exit 2
+          fi
+          echo 'PASS: PDF-signature history blob is rejected when MIME detection skips scanning'
       - name: Scan candidate tree and classify exact known public test vectors
         shell: bash
         run: |
