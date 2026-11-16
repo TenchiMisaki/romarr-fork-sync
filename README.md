@@ -29,7 +29,7 @@ The public fork's relationship is dynamic; read actual fresh GitHub refs before 
 
 **Do not set or retain `ROMARR_SYNC_ENABLED=true` for unattended public writes until the effective Homelab `00`/`70` publication requirements and the implemented independent security gate have been explicitly accepted.** The existence of a token, an Actions variable, CodeRabbit success, or a clean private PR is not sufficient.
 
-If this variable is currently `true`, setting it to a value other than `true` or removing it disarms the scheduled write path in the currently installed script; **verify that state and the next actual workflow behavior**. This documentation change does not read, change, or revoke repository secrets, variables, or branch protections.
+To disarm unattended writes, set the repository Actions variable `ROMARR_SYNC_ENABLED` explicitly to `false` or remove it. The installed script compares its value **case-insensitively**; `TRUE`, `True`, and `true` all enable writes, so changing letter case is **not** an emergency stop. Confirm the variable and subsequent actual workflow behavior; changing it does not stop an already-running job. This documentation change does not read, change, or revoke repository secrets, variables, or branch protections.
 
 The `ROMARR_FORK_TOKEN` secret must never be copied into a test job that executes untrusted ROMarr source. A future trusted publisher must independently verify exact source refs and ancestry, all outgoing content and newly reachable history, path/mode privacy controls, pinned secret scans, branch protection, run-specific validation, and expected-old-head non-force update/readback. Missing evidence blocks publication; a green CI run cannot substitute for those gates.
 
@@ -39,6 +39,6 @@ Use current-head GitHub Actions **job results**, complete CodeRabbit comments/th
 
 For divergence or safety failure, preserve the refs and investigate the recorded reason. Workflow failures and GitHub notifications must not be assumed to guarantee delivery. Integrate and verify one actionable alert path with real delivery/readback and failure tests before calling notifications accepted.
 
-**Emergency stop:** disarm `ROMARR_SYNC_ENABLED`, and when warranted disable the private workflow through GitHub Actions. A workflow disable is not evidence of secret revocation. Do not repair unexpected history with a force push or reset. Preserve existing commits and follow current `00`/`70` owner approval and recovery rules.
+**Emergency stop:** set `ROMARR_SYNC_ENABLED=false` (or remove it) and, when warranted, disable the private workflow in GitHub Actions. **Disabling a workflow does not cancel existing runs.** Cancel any queued or in-progress sync runs, verify none remain active, and independently re-read the public fork's `main` ref to check whether an earlier run already updated it. An already-running job may have received the previously enabled variable before the change. Disabling a workflow does not revoke its token. Never use force push or reset to recover; preserve existing commits and follow current `00`/`70` approval and recovery rules.
 
 [Existing workflow](.github/workflows/romarr-sync.yml) · [Installed code](scripts/sync.py) · [History/path preflight](scripts/check_fast_forward_tree.py) · [Superseded v2 plan](docs/SYNC-V2-PLAN.md)
