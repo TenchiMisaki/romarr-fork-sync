@@ -16,6 +16,7 @@ on:
       - tests/test_adjudicate_scan.py
       - scripts/package_candidate.py
       - scripts/materialize_history_blobs.py
+      - scripts/verify_history_scan.py
       - ci/Dockerfile.candidate-tests
       - ci/gitleaks-trusted.toml
       - ci/pytest_git_shape_adapter.py
@@ -39,6 +40,7 @@ on:
       - tests/test_workflow_security_boundary.py
       - tests/test_scanner_security.py
       - tests/test_history_blob_export.py
+      - tests/test_verify_history_scan.py
       - .github/workflows/merge-v2-policy.yml
   workflow_dispatch:
 
@@ -168,7 +170,7 @@ jobs:
           git -C "$REPO" add .
           git -C "$REPO" commit -qm 'base'
           BASE="$(git -C "$REPO" rev-parse HEAD)"
-          printf '*.txt -diff\n' > "$REPO/.gitattributes"
+          printf '*.txt -diff\n*.pdf -diff\n' > "$REPO/.gitattributes"
           # Credential-shaped but nonfunctional, synthetic canary; never log it.
           printf 'token = "ghp_%s"\n' 'wA9mK2pLxN4vRtQzY6bC8dEfGhJlM0oPq1rS' > "$REPO/history.txt"
           git -C "$REPO" add .
@@ -178,7 +180,7 @@ jobs:
           HEAD_SHA="$(git -C "$REPO" rev-parse HEAD)"
           python3 scripts/materialize_history_blobs.py \
             --source "$REPO" --base "$BASE" --head "$HEAD_SHA" \
-            --dest "$TEST_DIR/blobs"
+            --dest "$TEST_DIR/blobs" --manifest "$TEST_DIR/report/inventory.json"
           set +e
           docker run --rm --network none --read-only \
             -v "$TEST_DIR/blobs:/source:ro" \
@@ -236,26 +238,31 @@ jobs:
           trap 'rm -rf -- "$BLOBS" "$PRIVATE"' EXIT
           python3 scripts/materialize_history_blobs.py \
             --source "$RUNNER_TEMP/romarr-v2-candidate" \
-            --base "$BASE_SHA" --head "$CANDIDATE_SHA" --dest "$BLOBS"
+            --base "$BASE_SHA" --head "$CANDIDATE_SHA" --dest "$BLOBS" \
+            --manifest "$PRIVATE/inventory.json"
           # Analyze each raw Git blob outside its checkout. Git diff attributes,
           # merge display modes, tip deletions and untrusted inline allow comments
           # cannot hide any reachable new blob from this scan.
-          set +e
-          docker run --rm --network none --read-only \
-            -v "$BLOBS:/source:ro" \
-            -v "$PRIVATE:/report" \
-            -v "$RUNNER_TEMP/romarr-v2-scanner-trusted:/trusted:ro" \
-            ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:b109bc5f8f76a38196a3e413704fc5b9e3c32360bce4e4b603bd6f45b3721dbb \
-            dir --redact --config /trusted/config.toml --gitleaks-ignore-path /trusted \
-            --ignore-gitleaks-allow --report-format json --report-path /report/findings.json /source \
-            > "$PRIVATE/scan.log" 2>&1
-          scan_exit="$?"
-          set -e
-          if [[ "$scan_exit" -ne 0 ]]; then
-            echo "BLOCKED: outgoing Git history blob scan failed (scanner exit $scan_exit)"
-            exit 2
+          BLOB_COUNT="$(python3 -c 'import json,sys;print(len(json.load(open(sys.argv[1], encoding="utf-8"))["blobs"]))' "$PRIVATE/inventory.json")"
+          if [[ "$BLOB_COUNT" == '0' ]]; then
+            printf '[]\n' > "$PRIVATE/findings.json"
+            scan_exit=0
+          else
+            set +e
+            docker run --rm --network none --read-only \
+              -v "$BLOBS:/source:ro" \
+              -v "$PRIVATE:/report" \
+              -v "$RUNNER_TEMP/romarr-v2-scanner-trusted:/trusted:ro" \
+              ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:b109bc5f8f76a38196a3e413704fc5b9e3c32360bce4e4b603bd6f45b3721dbb \
+              dir --redact --config /trusted/config.toml --gitleaks-ignore-path /trusted \
+              --ignore-gitleaks-allow --report-format json --report-path /report/findings.json /source \
+              > "$PRIVATE/scan.log" 2>&1
+            scan_exit="$?"
+            set -e
           fi
-          echo 'PASS: complete newly reachable blob content scan; private report removed'
+          python3 scripts/verify_history_scan.py \
+            --inventory "$PRIVATE/inventory.json" \
+            --report "$PRIVATE/findings.json" --scanner-exit "$scan_exit"
       - name: Run candidate Python tests without controller checkout or credentials
         shell: bash
         run: |
