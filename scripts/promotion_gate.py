@@ -54,8 +54,32 @@ def assess_promotion(manifest, live, acceptance, authorization):
         raise PromotionBlocked("Validation does not match this candidate")
     if acceptance.get("exact_candidate_tree_sha") != manifest["candidate_tree_sha"]:
         raise PromotionBlocked("Validation does not match this source tree")
-    if not all(acceptance.get(check) == "PASS" for check in REQUIRED_CHECKS):
+    # Per-publication human privacy approval remains the default. The only
+    # alternate route is a separately PUBLISHED, narrow official-upstream
+    # automation policy with independently attested provenance and path scans.
+    # Caller-provided booleans are NOT evidence: privileged code must first
+    # validate these exact-run claims against trustworthy independent receipts.
+    if not all(
+        acceptance.get(check) == "PASS"
+        for check in REQUIRED_CHECKS
+        if check != "manual_privacy_review"
+    ):
         raise PromotionBlocked("One or more mandatory validations are missing")
+    if acceptance.get("manual_privacy_review") != "PASS":
+        if authorization.get("automated_upstream_exception_published") is not True:
+            raise PromotionBlocked("Human privacy review missing; automation exception not published")
+        if live.get("exact_official_public_upstream_provenance") is not True:
+            raise PromotionBlocked("Official upstream publication provenance not independently verified")
+        if live.get("no_new_unreviewed_fork_authored_content") is not True:
+            raise PromotionBlocked("Candidate contains unreviewed fork-authored material")
+        if live.get("unexpected_sensitive_paths_or_permissions") is not False:
+            raise PromotionBlocked("Sensitive/unknown paths or workflow privileges require human review")
+        for check in (
+            "automated_privacy_path_review", "public_origin_commit_graph",
+            "full_outgoing_payload_review", "security_exception_identity",
+        ):
+            if acceptance.get(check) != "PASS":
+                raise PromotionBlocked("Narrow automatic privacy gate missing: " + check)
     if authorization.get("reviewed_policy_published") is not True:
         raise PromotionBlocked("Protected merge policy not accepted")
     if authorization.get("specific_merge_permission") is not True:
