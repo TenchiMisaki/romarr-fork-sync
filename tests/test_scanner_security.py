@@ -32,12 +32,12 @@ class ScannerPolicyTests(unittest.TestCase):
         self.assertNotIn("allowlist", policy)
         self.assertNotIn("allowlists", policy)
 
-    def test_both_scanners_ignore_source_controlled_allow_comments_and_config(self):
+    def test_all_scanners_ignore_source_allow_comments_and_use_trusted_config(self):
         flow = WORKFLOW.read_text(encoding="utf-8")
-        self.assertEqual(flow.count("--ignore-gitleaks-allow"), 2)
-        self.assertEqual(flow.count("--config /trusted/config.toml"), 2)
-        self.assertEqual(flow.count("--gitleaks-ignore-path /trusted"), 2)
-        self.assertEqual(flow.count('romarr-v2-scanner-trusted:/trusted:ro'), 2)
+        self.assertEqual(flow.count("--ignore-gitleaks-allow"), 3)
+        self.assertEqual(flow.count("--config /trusted/config.toml"), 3)
+        self.assertEqual(flow.count("--gitleaks-ignore-path /trusted"), 3)
+        self.assertEqual(flow.count('romarr-v2-scanner-trusted:/trusted:ro'), 3)
         self.assertIn("candidate contains a Gitleaks ignore file", flow)
         self.assertIn("find \"$SOURCE\" -name '.gitleaksignore'", flow)
 
@@ -53,6 +53,13 @@ class ScannerPolicyTests(unittest.TestCase):
         self.assertIn("trap 'rm -rf --", history)
         self.assertNotIn("--diff-merges", history)
         self.assertNotIn("git --redact", history)
+
+    def test_canary_requires_real_pinned_scanner_detection(self):
+        flow = WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn("Prove pinned trusted scanner catches a deleted", flow)
+        self.assertIn("materialize_history_blobs.py", flow)
+        self.assertIn("item.get('RuleID') == 'github-pat'", flow)
+        self.assertIn('SCAN_EXIT="$?"', flow)
 
     def test_synthetic_merge_created_marker_not_hidden_by_default_git_log(self):
         with tempfile.TemporaryDirectory() as tmp:
