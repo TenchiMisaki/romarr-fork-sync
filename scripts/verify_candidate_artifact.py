@@ -46,6 +46,7 @@ def verify(bundle, receipt, dest):
             raise ValueError("Unexpected archive member count")
         total_size = 0
         seen_paths = set()
+        seen_casefolded_paths = set()
         for entry in members:
             # Archive member names use forward slashes on every platform.
             # Reject backslashes rather than interpreting them differently on Windows.
@@ -55,9 +56,10 @@ def verify(bundle, receipt, dest):
             if path.is_absolute() or ".." in path.parts or not (entry.isdir() or entry.isfile()):
                 raise ValueError("Unsafe archive member or link")
             normalized = "/".join(part for part in entry.name.split("/") if part not in ("", "."))
-            if not normalized or normalized in seen_paths:
+            if not normalized or normalized in seen_paths or normalized.casefold() in seen_casefolded_paths:
                 raise ValueError("Duplicate or empty archive member path")
             seen_paths.add(normalized)
+            seen_casefolded_paths.add(normalized.casefold())
             total_size += entry.size
             if total_size > 500 * 1024 * 1024:
                 raise ValueError("Archive uncompressed size exceeds staging bound")
