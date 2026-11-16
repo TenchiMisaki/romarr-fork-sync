@@ -9,5 +9,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN python -m pip install --no-cache-dir \
     pytest "mcp==1.30.0" \
     "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/b0c7885c057730c42608c5570359166128bbe3eb.tar.gz"
-ENV PYTHONDONTWRITEBYTECODE=1 PYTEST_ADDOPTS="-p no:cacheprovider"
+COPY pytest_git_shape_adapter.py /opt/romarr-ci/pytest_git_shape_adapter.py
+ENV PYTHONPATH=/opt/romarr-ci:/source PYTHONDONTWRITEBYTECODE=1 PYTEST_ADDOPTS="-p pytest_git_shape_adapter -p no:cacheprovider"
 WORKDIR /source
