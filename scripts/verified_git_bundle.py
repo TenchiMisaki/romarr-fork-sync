@@ -97,9 +97,19 @@ def create_bundle(checkout, receipt_path, output):
     return data
 
 
-def inspect_bundle(bundle, receipt_path):
+def inspect_bundle(bundle, receipt_path, expected=None):
     bundle = Path(bundle).resolve()
     receipt = checked_manifest(receipt_path)
+    if expected is not None:
+        required = ("candidate_sha", "candidate_tree_sha", "fork_sha", "upstream_sha")
+        if not isinstance(expected, dict) or set(expected) != set(required):
+            raise BundleBlocked("Independent candidate identity fields missing")
+        for field in required:
+            value = expected.get(field)
+            if not isinstance(value, str) or not SHA.fullmatch(value):
+                raise BundleBlocked("Malformed independently prepared identity: " + field)
+            if receipt[field] != value:
+                raise BundleBlocked("Receipt differs from independently prepared identity: " + field)
     if not bundle.is_file() or bundle.is_symlink() or not 100 <= bundle.stat().st_size <= MAX_SIZE:
         raise BundleBlocked("Missing or oversized Git-object bundle")
     checksum = receipt.get("git_bundle_sha256")
@@ -128,6 +138,10 @@ def main():
     parser.add_argument("--source")
     parser.add_argument("--receipt", required=True)
     parser.add_argument("--bundle", required=True)
+    parser.add_argument("--expected-candidate")
+    parser.add_argument("--expected-tree")
+    parser.add_argument("--expected-fork")
+    parser.add_argument("--expected-upstream")
     args = parser.parse_args()
     try:
         if args.mode == "package":
@@ -135,7 +149,15 @@ def main():
                 raise BundleBlocked("Package mode requires exact source checkout")
             info = create_bundle(args.source, args.receipt, args.bundle)
         else:
-            info = inspect_bundle(args.bundle, args.receipt)
+            values = (args.expected_candidate, args.expected_tree,
+                      args.expected_fork, args.expected_upstream)
+            if not all(isinstance(value, str) and SHA.fullmatch(value) for value in values):
+                raise BundleBlocked("Independent GitHub job-output identities required")
+            expected = dict(zip(
+                ("candidate_sha", "candidate_tree_sha", "fork_sha", "upstream_sha"),
+                values,
+            ))
+            info = inspect_bundle(args.bundle, args.receipt, expected=expected)
     except (OSError, ValueError, subprocess.TimeoutExpired, subprocess.SubprocessError) as error:
         print("BLOCKED: exact Git-object transport: " + str(error))
         sys.exit(2)
