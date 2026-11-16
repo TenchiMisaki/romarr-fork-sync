@@ -74,8 +74,8 @@ def git(source, *args):
                         continue
                     if len(output) + len(chunk) > MAX_STDOUT:
                         raise PreflightBlocked("Local Git output exceeds memory limit")
-                    records += chunk.count(b"\\0") if args[0] == "ls-tree" else (
-                        chunk.count(b"\\n") if args[0] == "rev-list" else 0
+                    records += chunk.count(b"\0") if args[0] == "ls-tree" else (
+                        chunk.count(b"\n") if args[0] == "rev-list" else 0
                     )
                     if records > (MAX_RECORDS if args[0] == "ls-tree" else MAX_COMMITS):
                         raise PreflightBlocked("Local Git record count exceeds limit")
