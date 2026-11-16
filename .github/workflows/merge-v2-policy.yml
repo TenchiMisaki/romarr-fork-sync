@@ -10,6 +10,9 @@ on:
       - tests/test_source_integrity.py
       - scripts/adjudicate_scan.py
       - tests/test_adjudicate_scan.py
+      - scripts/package_candidate.py
+      - scripts/verify_candidate_artifact.py
+      - tests/test_candidate_artifact.py
       - .github/workflows/merge-v2-policy.yml
   workflow_dispatch:
 
@@ -84,6 +87,23 @@ jobs:
       - name: Run merged-source offline Python tests
         working-directory: ${{ runner.temp }}/romarr-v2-candidate
         run: python -m pytest tests/ -q
+      - name: Recheck exact tested tree and package read-only source
+        run: >-
+          python3 scripts/package_candidate.py
+          --source "$RUNNER_TEMP/romarr-v2-candidate"
+          --manifest "$RUNNER_TEMP/romarr-v2-manifest.json"
+          --bundle "$RUNNER_TEMP/romarr-v2-source.tar"
+          --receipt "$RUNNER_TEMP/romarr-v2-receipt.json"
+      - name: Upload verified source only after scanner and tests passed
+        uses: actions/upload-artifact@v4
+        with:
+          name: romarr-v2-verified-source
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+          path: |
+            ${{ runner.temp }}/romarr-v2-source.tar
+            ${{ runner.temp }}/romarr-v2-receipt.json
       - name: Report source identity and limits
         if: always()
         run: |
