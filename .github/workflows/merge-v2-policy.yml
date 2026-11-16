@@ -46,10 +46,10 @@ jobs:
         run: |
           set -euo pipefail
           test "$GITHUB_REPOSITORY" = "TenchiMisaki/romarr-fork-sync"
-          status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \\
-            --connect-timeout 10 --max-time 30 \\
-            --header "Authorization: Bearer $GH_TOKEN" \\
-            --header 'Accept: application/vnd.github+json' \\
+          status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+            --connect-timeout 10 --max-time 30 \
+            --header "Authorization: Bearer $GH_TOKEN" \
+            --header 'Accept: application/vnd.github+json' \
             'https://api.github.com/repos/TenchiMisaki/romarr-fork-sync')"
           echo "Private-repository API read: HTTP $status"
           if [[ "$status" != '200' ]]; then
