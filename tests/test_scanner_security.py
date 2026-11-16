@@ -34,10 +34,10 @@ class ScannerPolicyTests(unittest.TestCase):
 
     def test_all_scanners_ignore_source_allow_comments_and_use_trusted_config(self):
         flow = WORKFLOW.read_text(encoding="utf-8")
-        self.assertEqual(flow.count("--ignore-gitleaks-allow"), 3)
-        self.assertEqual(flow.count("--config /trusted/config.toml"), 3)
-        self.assertEqual(flow.count("--gitleaks-ignore-path /trusted"), 3)
-        self.assertEqual(flow.count('romarr-v2-scanner-trusted:/trusted:ro'), 3)
+        self.assertEqual(flow.count("--ignore-gitleaks-allow"), 4)
+        self.assertEqual(flow.count("--config /trusted/config.toml"), 4)
+        self.assertEqual(flow.count("--gitleaks-ignore-path /trusted"), 4)
+        self.assertEqual(flow.count('romarr-v2-scanner-trusted:/trusted:ro'), 4)
         self.assertIn("candidate contains a Gitleaks ignore file", flow)
         self.assertIn("find \"$SOURCE\" -name '.gitleaksignore'", flow)
 
@@ -60,6 +60,9 @@ class ScannerPolicyTests(unittest.TestCase):
         self.assertIn("materialize_history_blobs.py", flow)
         self.assertIn("item.get('RuleID') == 'github-pat'", flow)
         self.assertIn('SCAN_EXIT="$?"', flow)
+        self.assertIn("PDF_VERIFY_EXIT", flow)
+        self.assertIn("opaque historical blob failed to trigger", flow)
+        self.assertIn("scripts/verify_history_scan.py", flow)
 
     def test_synthetic_merge_created_marker_not_hidden_by_default_git_log(self):
         with tempfile.TemporaryDirectory() as tmp:
