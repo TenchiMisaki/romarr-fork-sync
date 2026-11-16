@@ -1,0 +1,23 @@
+name: ROMarr fork sync v2 policy checks
+
+on:
+  pull_request:
+    paths:
+      - scripts/merge_policy.py
+      - tests/test_merge_policy.py
+      - .github/workflows/merge-v2-policy.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  policy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Validate v2 classification without network or writes
+        run: python3 -m unittest discover -s tests -p 'test_merge_policy.py' -v
