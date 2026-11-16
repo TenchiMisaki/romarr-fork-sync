@@ -48,7 +48,7 @@ def git_tip(repository):
         raise SourceEvidenceBlocked("Unexpected Git repository")
     command = [
         "git", "-c", "protocol.version=2", "ls-remote", "--exit-code",
-        "--heads", "https://github.com/" + repository + ".git", "main",
+        "--heads", "https://github.com/" + repository + ".git", EXPECTED_REF,
     ]
     try:
         result = subprocess.run(
@@ -62,7 +62,10 @@ def git_tip(repository):
     data = result.stdout
     lines = data.splitlines()
     if len(lines) != 1:
-        raise SourceEvidenceBlocked("Ambiguous Git ref observation")
+        # Count only; never echo arbitrary remote output into workflow logs.
+        raise SourceEvidenceBlocked(
+            "Expected one exact Git main ref; observed count=" + str(len(lines))
+        )
     try:
         sha, ref = lines[0].decode("ascii").split("\t")
     except (UnicodeError, ValueError):
