@@ -111,8 +111,8 @@ def classify(upstream_sha, fork_sha, compare):
         return "fast-forward"
     if status == "ahead" and ahead > 0 and behind == 0 and common == upstream_sha:
         return "ahead-noop"
-    if status == "diverged" and ahead > 0 and behind > 0:
-        raise SyncBlocked("fork main diverged from upstream; preserving fork-only commits")
+    if status == "diverged" and ahead > 0 and behind > 0 and upstream_sha != fork_sha and isinstance(common, str) and SHA_RE.fullmatch(common):
+        return "diverged-noop"
     if status == "ahead":
         raise SyncBlocked("ahead-only comparison has invalid counts or ancestry")
     raise SyncBlocked(f"ambiguous compare status ({status}); refusing to sync")
@@ -146,6 +146,16 @@ def main():
         return
     if action == "ahead-noop":
         print("PASS: fork is ahead-only; fork commits preserved; no write", flush=True)
+        return
+    if action == "diverged-noop":
+        # Stable, verified divergence is an expected NO-WRITE terminal outcome.
+        # A separate read-only status watch reports fork divergence as FAIL.
+        # Recheck both tips before issuing a zero-exit result: never mask
+        # changed source refs, unavailable reads, or other SyncBlocked faults.
+        if get_head(UPSTREAM, token) != up or get_head(FORK, token) != fork:
+            raise SyncBlocked("diverged refs changed during read-only verification")
+        print(f"::warning::ROMarr fork main DIVERGED (ahead {comparison['ahead_by']}, behind {comparison['behind_by']}); no write; both histories preserved; review independently", flush=True)
+        print("WARN: verified stable divergence; expected no-write outcome, NOT synchronized; independent status watch remains FAIL", flush=True)
         return
     if os.getenv("SYNC_DRY_RUN", "false").lower() == "true":
         print("PASS: DRY RUN; eligible for safe fast-forward but no write", flush=True)
