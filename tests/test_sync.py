@@ -130,7 +130,7 @@ class PublicationGateTests(unittest.TestCase):
             "GITHUB_REPOSITORY": "TenchiMisaki/romarr-fork-sync",
             "GITHUB_EVENT_NAME": "schedule",
             "ROMARR_FORK_TOKEN": "synthetic-test-token",
-            "ROMARR_SYNC_ENABLED": "true",
+            "SYNC_ENABLED": "true",
             "SYNC_DRY_RUN": "false",
         }):
             with mock.patch("sync.get_repository", side_effect=[
@@ -159,7 +159,7 @@ class PublicationGateTests(unittest.TestCase):
                     "GITHUB_REPOSITORY": "TenchiMisaki/romarr-fork-sync",
                     "GITHUB_EVENT_NAME": "workflow_dispatch",
                     "ROMARR_FORK_TOKEN": "synthetic-test-token",
-                    "ROMARR_SYNC_ENABLED": enabled,
+                    "SYNC_ENABLED": enabled,
                     "SYNC_DRY_RUN": "false",
                 }):
                     with mock.patch("sync.get_repository", side_effect=[
