@@ -1,9 +1,10 @@
-name: ROMarr fork sync v2 policy checks
+name: ROMarr fork sync v2 validation (staging only)
 
 on:
   pull_request:
     paths:
       - scripts/merge_policy.py
+      - scripts/validate_candidate.py
       - tests/test_merge_policy.py
       - .github/workflows/merge-v2-policy.yml
   workflow_dispatch:
@@ -21,3 +22,40 @@ jobs:
           persist-credentials: false
       - name: Validate v2 classification without network or writes
         run: python3 -m unittest discover -s tests -p 'test_merge_policy.py' -v
+
+  candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Prepare isolated current upstream/fork merge (no write token)
+        run: >-
+          python3 scripts/validate_candidate.py
+          --workspace "$RUNNER_TEMP/romarr-v2-candidate"
+          --manifest "$RUNNER_TEMP/romarr-v2-manifest.json"
+      - name: Scan full candidate tree using pinned Gitleaks image
+        run: |
+          docker run --rm --network none --read-only \
+            -v "$RUNNER_TEMP/romarr-v2-candidate:/source:ro" \
+            ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:b109bc5f8f76a38196a3e413704fc5b9e3c32360bce4e4b603bd6f45b3721dbb \
+            dir --redact /source
+      - name: Install candidate source test prerequisites
+        working-directory: ${{ runner.temp }}/romarr-v2-candidate
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pytest "mcp==1.30.0"
+          python -m pip install "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/b0c7885c057730c42608c5570359166128bbe3eb.tar.gz"
+      - name: Run merged-source offline Python tests
+        working-directory: ${{ runner.temp }}/romarr-v2-candidate
+        run: python -m pytest tests/ -q
+      - name: Report source identity and limits
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/romarr-v2-manifest.json" ]; then
+            python3 -c 'import json,os; j=json.load(open(os.environ["RUNNER_TEMP"]+"/romarr-v2-manifest.json")); print("Candidate disposition:",j["disposition"]); print("Candidate SHA:",j["candidate_sha"]); print("Public writes: NO; Windows/Docker native checks: NOT TESTED")'
+          fi
