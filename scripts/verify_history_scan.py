@@ -23,9 +23,19 @@ def verify(inventory, findings, scanner_exit):
             raise ValueError("Malformed trusted blob identity")
         if type(row.get("line")) is not int or row["line"] < 2:
             raise ValueError("Invalid expected canary line")
-        path = "/source/" + row["oid"] + ".txt"
+        filename = row.get("file", row["oid"] + ".txt")
+        if not isinstance(filename, str):
+            raise ValueError("Invalid trusted scan filename")
+        segments = filename.split("/")
+        if (not segments or filename.startswith("/")
+                or any(not part or part in (".", "..", ".git") for part in segments)
+                or any(ord(ch) < 32 or ord(ch) == 127 or ch == "\\\\" for ch in filename)
+                or (len(segments) == 1 and filename != row["oid"] + ".txt")
+                or (len(segments) > 1 and segments[0] != row["oid"])):
+            raise ValueError("Unsafe or mismatched trusted scan path")
+        path = "/source/" + filename
         if path in expected:
-            raise ValueError("Duplicate trusted blob")
+            raise ValueError("Duplicate trusted scan path")
         expected[path] = row["line"]
     if not expected:
         if scanner_exit != 0 or findings not in (None, []):
