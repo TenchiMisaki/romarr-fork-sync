@@ -1,4 +1,5 @@
 """Regression coverage for attribute-independent, deleted-blob history scans."""
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -45,9 +46,11 @@ class HistoryBlobExportTests(unittest.TestCase):
             self.assertNotIn("SYNTHETIC_HISTORY_MARKER", git(
                 repo, "log", "-p", base + "..HEAD"))
             destination = Path(tmp) / "blobs"
-            export(repo, base, head, destination)
-            self.assertEqual((destination / (blob + ".txt")).read_text(
-                encoding="utf-8"), "SYNTHETIC_HISTORY_MARKER=only-test\n")
+            export(repo, base, head, destination, Path(tmp) / "inventory.json")
+            self.assertTrue((destination / (blob + ".txt")).read_text(
+                encoding="utf-8").startswith("SYNTHETIC_HISTORY_MARKER=only-test\n"))
+            manifest = json.loads((Path(tmp) / "inventory.json").read_text(encoding="utf-8"))
+            self.assertIn(blob, [item["oid"] for item in manifest["blobs"]])
 
     def test_merge_resolution_blob_deleted_from_tip_is_exported(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -74,7 +77,7 @@ class HistoryBlobExportTests(unittest.TestCase):
             head = git(repo, "rev-parse", "HEAD")
             self.assertIn((blob, len("SYNTHETIC_MERGE_MARKER=only-test\n")),
                           enumerate_blobs(repo, base, head))
-            export(repo, base, head, Path(tmp) / "blobs")
+            export(repo, base, head, Path(tmp) / "blobs", Path(tmp) / "inventory.json")
             self.assertTrue((Path(tmp) / "blobs" / (blob + ".txt")).is_file())
 
     def test_mismatched_head_or_preexisting_export_directory_blocks(self):
@@ -92,6 +95,19 @@ class HistoryBlobExportTests(unittest.TestCase):
             destination.mkdir()
             with self.assertRaises(ValueError):
                 export(repo, base, head, destination)
+
+    def test_rename_only_history_has_valid_empty_blob_inventory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            base = initialize(repo)
+            git(repo, "mv", "base.txt", "renamed.txt")
+            git(repo, "commit", "-m", "rename existing blob")
+            head = git(repo, "rev-parse", "HEAD")
+            self.assertEqual(enumerate_blobs(repo, base, head), [])
+            export(repo, base, head, Path(tmp) / "blobs", Path(tmp) / "inventory.json")
+            manifest = json.loads((Path(tmp) / "inventory.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["blobs"], [])
 
     def test_caller_git_environment_cannot_redirect_export(self):
         with tempfile.TemporaryDirectory() as tmp:
