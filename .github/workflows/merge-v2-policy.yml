@@ -36,6 +36,7 @@ on:
       - scripts/branch_rules_readback.py
       - tests/test_branch_rules_readback.py
       - tests/test_workflow_security_boundary.py
+      - tests/test_scanner_security.py
       - .github/workflows/merge-v2-policy.yml
   workflow_dispatch:
 
