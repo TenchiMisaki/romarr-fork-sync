@@ -74,10 +74,15 @@ class SourceCollectorTests(unittest.TestCase):
             self.assertEqual(git_tip(UPSTREAM), "a" * 40)
             args = call.call_args
             self.assertIn("--heads", args.args[0])
+            # Git ls-remote tail patterns such as "main" also match
+            # refs/heads/topic/main. Pin the exact full advertised ref.
+            self.assertEqual(args.args[0][-1], "refs/heads/main")
             self.assertIn("https://github.com/" + UPSTREAM + ".git", args.args[0])
             self.assertNotIn("Authorization", str(args))
             self.assertEqual(args.kwargs["timeout"], 30)
-        for output in (b"", good + good, b"z" * 40 + b"\trefs/heads/main\n",
+        for output in (b"", good + good,
+                       good + b"b" * 40 + b"\trefs/heads/topic/main\n",
+                       b"z" * 40 + b"\trefs/heads/main\n",
                        b"a" * 40 + b"\trefs/heads/dev\n", b"not-a-record\n"):
             with self.subTest(output=output), patch(
                     "scripts.collect_source_evidence.subprocess.run",
