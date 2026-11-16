@@ -17,6 +17,8 @@ on:
       - tests/test_promotion_gate.py
       - scripts/notification_policy.py
       - tests/test_notification_policy.py
+      - scripts/verified_git_bundle.py
+      - tests/test_verified_git_bundle.py
       - .github/workflows/merge-v2-policy.yml
   workflow_dispatch:
 
@@ -109,6 +111,12 @@ jobs:
           --manifest "$RUNNER_TEMP/romarr-v2-manifest.json"
           --bundle "$RUNNER_TEMP/romarr-v2-source.tar"
           --receipt "$RUNNER_TEMP/romarr-v2-receipt.json"
+      - name: Package exact Git merge object without a write credential
+        run: >-
+          python3 scripts/verified_git_bundle.py package
+          --source "$RUNNER_TEMP/romarr-v2-candidate"
+          --receipt "$RUNNER_TEMP/romarr-v2-receipt.json"
+          --bundle "$RUNNER_TEMP/romarr-v2-candidate.bundle"
       - name: Upload verified source only after scanner and tests passed
         uses: actions/upload-artifact@v4
         with:
@@ -119,6 +127,7 @@ jobs:
           path: |
             ${{ runner.temp }}/romarr-v2-source.tar
             ${{ runner.temp }}/romarr-v2-receipt.json
+            ${{ runner.temp }}/romarr-v2-candidate.bundle
       - name: Report source identity and limits
         if: always()
         run: |
@@ -289,3 +298,33 @@ jobs:
             $env:PATH = $previousPath
             if ($process -and -not $process.HasExited) { $process.Kill($true) }
           }
+
+  promotion-preflight:
+    name: Verify exact Git object transfer (read-only)
+    needs: [policy, candidate, docker-smoke, windows-native]
+    if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: romarr-v2-verified-source
+          path: ${{ runner.temp }}/romarr-v2-artifact
+      - name: Independently verify exact tested commit without checkout or push
+        run: >-
+          python3 scripts/verified_git_bundle.py verify
+          --receipt "$RUNNER_TEMP/romarr-v2-artifact/romarr-v2-receipt.json"
+          --bundle "$RUNNER_TEMP/romarr-v2-artifact/romarr-v2-candidate.bundle"
+      - name: Confirm staging has zero publication authority
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = "TenchiMisaki/romarr-fork-sync"
+          echo "PASS: exact candidate Git object verified separately"
+          echo "PUBLISHER: NOT INSTALLED; WRITE TOKEN: NOT PROVIDED"
+          echo "MERGE PROMOTION: BLOCKED until policy and independently attested evidence gates pass"
