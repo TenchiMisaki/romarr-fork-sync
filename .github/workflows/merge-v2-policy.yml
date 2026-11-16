@@ -6,6 +6,8 @@ on:
     paths:
       - scripts/sync.py
       - tests/test_sync.py
+      - scripts/check_fast_forward_tree.py
+      - tests/test_check_fast_forward_tree.py
       - scripts/merge_policy.py
       - scripts/validate_candidate.py
       - tests/test_validate_candidate.py
