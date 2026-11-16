@@ -22,16 +22,27 @@ def git(directory, *args):
 def reject_archive_transformations(source, candidate_sha):
     """Reject attributes that can make git archive differ from the pinned Git tree."""
     entries = subprocess.run(
-        ["git", "ls-tree", "-r", "-t", "--name-only", "-z", candidate_sha],
+        ["git", "ls-tree", "-r", "-t", "-z", candidate_sha],
         cwd=source, capture_output=True, check=True, timeout=60,
     ).stdout
     if not entries or not entries.endswith(b"\0"):
         raise ValueError("Git tree path inventory missing or malformed")
-    paths = entries.split(b"\0")[:-1]
+    paths = []
+    for entry in entries.split(b"\0")[:-1]:
+        metadata, separator, path = entry.partition(b"\t")
+        parts = metadata.split(b" ")
+        if (not separator or not path or len(parts) != 3
+                or parts[1] not in (b"blob", b"tree")
+                or len(parts[2]) != 40):
+            raise ValueError("Malformed or unsupported pinned Git tree entry")
+        # Git archive checks directory attributes using the trailing-slash form.
+        # ls-tree prints directory paths without it; preserve that distinction.
+        paths.append(path + (b"/" if parts[1] == b"tree" else b""))
+    attribute_paths = b"\0".join(paths) + b"\0"
     result = subprocess.run(
         ["git", "check-attr", "--source=" + candidate_sha, "--stdin", "-z",
          "export-ignore", "export-subst"],
-        cwd=source, input=entries, capture_output=True, check=True, timeout=60,
+        cwd=source, input=attribute_paths, capture_output=True, check=True, timeout=60,
     ).stdout
     fields = result.split(b"\0")
     if not result.endswith(b"\0") or len(fields) - 1 != len(paths) * 6:
