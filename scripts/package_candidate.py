@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""Package the exact tested, private, read-only ROMarr merge candidate."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+
+SHA = re.compile(r"^[0-9a-f]{40}$")
+
+
+def git(directory, *args):
+    result = subprocess.run(["git", *args], cwd=directory, capture_output=True,
+                            text=True, check=True, timeout=60)
+    return result.stdout.strip()
+
+
+def package(source, manifest, bundle, receipt):
+    source, manifest = Path(source).resolve(), Path(manifest)
+    bundle, receipt = Path(bundle), Path(receipt)
+    if not source.is_dir() or not manifest.is_file():
+        raise ValueError("Missing source checkout or pinned manifest")
+    if bundle.exists() or receipt.exists():
+        raise ValueError("Package output exists; refusing overwrite")
+    if not bundle.parent.is_dir() or not receipt.parent.is_dir():
+        raise ValueError("Package parent missing")
+    info = json.loads(manifest.read_text(encoding="utf-8"))
+    for key in ("upstream_sha", "fork_sha", "candidate_sha", "candidate_tree_sha"):
+        if not isinstance(info.get(key), str) or not SHA.fullmatch(info[key]):
+            raise ValueError("Invalid candidate manifest field: " + key)
+    if info.get("remote_write") is not False or info.get("promotion_authorized") is not False:
+        raise ValueError("Candidate manifest unexpectedly authorizes a write")
+    if git(source, "rev-parse", "HEAD") != info["candidate_sha"]:
+        raise ValueError("Candidate HEAD changed since validation")
+    if git(source, "rev-parse", "HEAD^{tree}") != info["candidate_tree_sha"]:
+        raise ValueError("Candidate tree changed since validation")
+    if git(source, "status", "--porcelain", "--untracked-files=no"):
+        raise ValueError("Tracked source modified during tests")
+    parents = git(source, "rev-list", "--parents", "-n", "1", "HEAD").split()
+    if info["disposition"] == "merge-candidate" and parents != [
+        info["candidate_sha"], info["fork_sha"], info["upstream_sha"]
+    ]:
+        raise ValueError("Merge parents differ from independently pinned candidate")
+    # Git archive includes only tracked content from the exact validated commit.
+    subprocess.run(["git", "archive", "--format=tar", "--output", str(bundle),
+                    info["candidate_sha"]], cwd=source, check=True, timeout=90)
+    digest=hashlib.sha256()
+    with bundle.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024*1024),b""):
+            digest.update(block)
+    info["archive_sha256"]=digest.hexdigest()
+    receipt.write_text(json.dumps(info,indent=2,sort_keys=True)+"\n",encoding="utf-8")
+    return info
+
+
+def main():
+    p=argparse.ArgumentParser()
+    for name in ("source","manifest","bundle","receipt"):
+        p.add_argument("--"+name,required=True)
+    args=p.parse_args()
+    try:
+        report=package(args.source,args.manifest,args.bundle,args.receipt)
+    except (OSError,ValueError,subprocess.SubprocessError) as err:
+        print("BLOCKED: candidate packaging failed: "+type(err).__name__+": "+str(err))
+        sys.exit(2)
+    print("PASS: exact tested Git HEAD/tree and both parents preserved")
+    print("Candidate tree: "+report["candidate_tree_sha"])
+    print("Archive SHA256: "+report["archive_sha256"])
+    print("Public writes: NO")
+
+
+if __name__=="__main__":
+    main()
