@@ -45,10 +45,19 @@ def verify(bundle, receipt, dest):
         if not members or len(members) > 2000:
             raise ValueError("Unexpected archive member count")
         total_size = 0
+        seen_paths = set()
         for entry in members:
+            # Archive member names use forward slashes on every platform.
+            # Reject backslashes rather than interpreting them differently on Windows.
+            if "\\" in entry.name:
+                raise ValueError("Unsafe archive member separator")
             path = Path(entry.name)
             if path.is_absolute() or ".." in path.parts or not (entry.isdir() or entry.isfile()):
                 raise ValueError("Unsafe archive member or link")
+            normalized = "/".join(part for part in entry.name.split("/") if part not in ("", "."))
+            if not normalized or normalized in seen_paths:
+                raise ValueError("Duplicate or empty archive member path")
+            seen_paths.add(normalized)
             total_size += entry.size
             if total_size > 500 * 1024 * 1024:
                 raise ValueError("Archive uncompressed size exceeds staging bound")
