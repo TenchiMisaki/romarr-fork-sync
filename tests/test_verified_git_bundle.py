@@ -56,6 +56,27 @@ class BundleTransportTests(unittest.TestCase):
             result = inspect_bundle(bundle, receipt)
             self.assertEqual(result["candidate_sha"], run(repo, "rev-parse", "HEAD"))
 
+    def test_independent_exact_identity_matches_verified_bundle(self):
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            repo, receipt, bundle = build_case(root)
+            saved = create_bundle(repo, receipt, bundle)
+            expected = {key: saved[key] for key in
+                        ("candidate_sha", "candidate_tree_sha", "fork_sha", "upstream_sha")}
+            self.assertEqual(inspect_bundle(bundle, receipt, expected=expected)["candidate_sha"],
+                             saved["candidate_sha"])
+
+    def test_independent_identity_rejects_self_consistent_modified_receipt(self):
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            repo, receipt, bundle = build_case(root)
+            saved = create_bundle(repo, receipt, bundle)
+            expected = {key: saved[key] for key in
+                        ("candidate_sha", "candidate_tree_sha", "fork_sha", "upstream_sha")}
+            expected["candidate_sha"] = "f" * 40
+            with self.assertRaises(BundleBlocked):
+                inspect_bundle(bundle, receipt, expected=expected)
+
     def test_changed_bytes_block(self):
         with tempfile.TemporaryDirectory() as path:
             root = Path(path)
