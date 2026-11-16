@@ -86,7 +86,9 @@ def main():
     fork_live = git(workspace, "ls-remote", "--heads", "fork", "main").stdout.split()[0]
     upstream_live = git(workspace, "ls-remote", "--heads", "upstream", "main").stdout.split()[0]
     if fork_live != fork or upstream_live != upstream:
-        raise CandidateBlocked("Remote main moved during fetch; retry in a new run")
+        print(f"Fork fetched SHA: {fork}; remotely observed SHA: {fork_live}", flush=True)
+        print(f"Upstream fetched SHA: {upstream}; remotely observed SHA: {upstream_live}", flush=True)
+        raise CandidateBlocked("Remote main SHA mismatch between fetch and fresh probe; no writes")
     base = git(workspace, "merge-base", fork, upstream).stdout.strip()
     if not SHA.fullmatch(base):
         raise CandidateBlocked("Merge-base invalid")
