@@ -19,6 +19,8 @@ on:
       - tests/test_notification_policy.py
       - scripts/verified_git_bundle.py
       - tests/test_verified_git_bundle.py
+      - scripts/publisher_transaction.py
+      - tests/test_publisher_transaction.py
       - .github/workflows/merge-v2-policy.yml
   workflow_dispatch:
 
