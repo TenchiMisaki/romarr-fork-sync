@@ -66,7 +66,7 @@ def check_commit(repo, receipt):
 
 
 def create_bundle(checkout, receipt_path, output):
-    checkout, output = Path(checkout).resolve(), Path(output)
+    checkout, output = Path(checkout).resolve(), Path(output).resolve()
     if not checkout.is_dir() or not output.parent.is_dir() or output.exists():
         raise BundleBlocked("Invalid checkout or existing bundle output")
     data = checked_manifest(receipt_path)
