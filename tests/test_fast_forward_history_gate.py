@@ -76,10 +76,10 @@ class ReadonlyFastForwardInventoryTests(unittest.TestCase):
 
 
     def test_preexisting_sensitive_path_deletion_blocks_inventory(self):
-        self.write(".env", "synthetic=not_a_credential\\n")
+        self.write(".env", "synthetic=not_a_credential\n")
         self.before = self.commit("sensitive file already in fork history")
         (self.repo / ".env").unlink()
-        self.write("docs/note.md", "otherwise safe outgoing note\\n")
+        self.write("docs/note.md", "otherwise safe outgoing note\n")
         head = self.commit("delete restricted baseline path")
         with self.assertRaisesRegex(HistoryGateBlocked, "PreflightBlocked"):
             inventory(self.repo, self.before, head)
