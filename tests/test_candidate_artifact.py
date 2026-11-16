@@ -81,6 +81,17 @@ class ArtifactTests(unittest.TestCase):
                         verify(archive,receipt,base/"extract")
                     self.assertFalse((base/"extract").exists())
 
+    def test_case_insensitive_member_collision_rejected_before_extract(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            archive, receipt = self.make_fixture(base, "romarr/App.py")
+            data = json.loads(receipt.read_text(encoding="utf-8"))
+            data["archive_sha256"] = hashlib.sha256(archive.read_bytes()).hexdigest()
+            receipt.write_text(json.dumps(data), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Duplicate or empty archive member path"):
+                verify(archive, receipt, base / "extract")
+            self.assertFalse((base / "extract").exists())
+
     def test_existing_target_not_overwritten(self):
         with tempfile.TemporaryDirectory() as tmp:
             base=Path(tmp)
