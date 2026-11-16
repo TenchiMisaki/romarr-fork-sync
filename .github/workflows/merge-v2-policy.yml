@@ -14,6 +14,8 @@ on:
       - tests/test_source_integrity.py
       - scripts/source_snapshot_gate.py
       - tests/test_source_snapshot_gate.py
+      - scripts/collect_source_evidence.py
+      - tests/test_collect_source_evidence.py
       - scripts/adjudicate_scan.py
       - tests/test_adjudicate_scan.py
       - scripts/package_candidate.py
