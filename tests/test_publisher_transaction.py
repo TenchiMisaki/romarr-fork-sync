@@ -73,32 +73,32 @@ class CasTests(unittest.TestCase):
     def test_postwrite_success_requires_readback(self):
         plan=plan_expected_head_update(*state(),RID)
         result=verify_write_result(plan,{"data":{"updateRefs":{}}},C,
-            {"sha":C,"parents":[A,B],"upstream_sha":B})
+            {"sha":C,"parents":[A,B],"tree":D})
         self.assertTrue(result["write_verified"])
 
     def test_write_error_blocks(self):
         plan=plan_expected_head_update(*state(),RID)
         with self.assertRaises(PromotionBlocked):
             verify_write_result(plan,{"errors":[{"message":"conflict"}]},A,
-                {"sha":C,"parents":[A,B],"upstream_sha":B})
+                {"sha":C,"parents":[A,B],"tree":D})
 
     def test_stale_readback_blocks(self):
         plan=plan_expected_head_update(*state(),RID)
         with self.assertRaises(PromotionBlocked):
             verify_write_result(plan,{"data":{"updateRefs":{}}},A,
-                {"sha":C,"parents":[A,B],"upstream_sha":B})
+                {"sha":C,"parents":[A,B],"tree":D})
 
     def test_no_graphql_response_blocks(self):
         plan=plan_expected_head_update(*state(),RID)
         with self.assertRaises(PromotionBlocked):
             verify_write_result(plan,None,C,
-                {"sha":C,"parents":[A,B],"upstream_sha":B})
+                {"sha":C,"parents":[A,B],"tree":D})
 
     def test_missing_second_parent_blocks(self):
         plan=plan_expected_head_update(*state(),RID)
         with self.assertRaises(PromotionBlocked):
             verify_write_result(plan,{"data":{"updateRefs":{}}},C,
-                {"sha":C,"parents":[A],"upstream_sha":B})
+                {"sha":C,"parents":[A],"tree":D})
 
 
 if __name__=="__main__":
