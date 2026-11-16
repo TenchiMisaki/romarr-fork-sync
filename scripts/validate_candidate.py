@@ -31,6 +31,8 @@ def run(*args, cwd=None, timeout=180, allow_failure=False):
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["GIT_NO_REPLACE_OBJECTS"] = "1"
+    # Keep the controller's read-only API credential out of all git commands.
+    env.pop("ROMARR_READ_TOKEN", None)
     result = subprocess.run(
         list(args), cwd=cwd, env=env, text=True,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -135,9 +137,13 @@ def main():
         ("BlizzHacker/romarr", upstream),
         ("TenchiMisaki/romarr", fork),
     ):
+        read_token = os.getenv("ROMARR_READ_TOKEN", "")
+        if not read_token:
+            raise CandidateBlocked("Read-only GitHub API token missing; no merge")
         request = urllib.request.Request(
             f"https://api.github.com/repos/{repository}/git/ref/heads/main",
             headers={"Accept": "application/vnd.github+json",
+                     "Authorization": "Bearer " + read_token,
                      "User-Agent": "romarr-sync-v2-staging",
                      "X-GitHub-Api-Version": "2022-11-28",
                      "Cache-Control": "no-cache"},
