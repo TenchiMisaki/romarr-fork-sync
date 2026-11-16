@@ -20,7 +20,7 @@ def git(directory, *args):
 
 def package(source, manifest, bundle, receipt):
     source, manifest = Path(source).resolve(), Path(manifest)
-    bundle, receipt = Path(bundle), Path(receipt)
+    bundle, receipt = Path(bundle).resolve(), Path(receipt).resolve()
     if not source.is_dir() or not manifest.is_file():
         raise ValueError("Missing source checkout or pinned manifest")
     if bundle.exists() or receipt.exists():
