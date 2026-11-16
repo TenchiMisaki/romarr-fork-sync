@@ -33,42 +33,64 @@ Status: **staged only**. This branch and PR must not change the installed
 
 ## Current scope and verified staging evidence
 
-- Private draft PR #1; installed scheduler and public ROMarr fork remain unchanged.
-- Verified v2 classification, REST/Git source integrity, and exact-blob scanner
-  adjudication: **47 decision tests PASS** on GitHub Actions head
-  `3acbd32923519be61cdeeeeb51a6d3ff646bf470`.
-- Source discrepancy confirmed using authenticated GitHub REST: Git transport
-  repeatedly advertised `b142c40` while REST upstream main advanced through
-  `ee3636a` to `8ca782f`. The Git-transport commit is not a descendant
-  of the previously accepted upstream baseline; do not use it as a merge tip.
-- Isolated exact REST-pinned non-force merge successfully constructed for
-  fork `74755b3` + upstream `8ca782f`; the merged tree SHA was
-  `b534f08317385673d0b061f95a6921745756b93c`. The candidate's commit
-  SHA varies with runner Git committer timestamps, so the tree and exact two
-  parents, not an earlier candidate SHA, identify equivalent content.
-- The pinned Gitleaks v8.30.1 amd64 container digest is independently
-  confirmed from the official package listing. Initial full-tree scan found
-  two `generic-api-key` hits in `tests/test_totp.py`, at lines 23 and 50.
-  The corresponding file blob `8c6724d5ed3be5e3687a22cbc6aca533d435b96e`
-  is byte-identical on both source tips, and contains public synthetic TOTP
-  fixtures. A narrowly scoped deterministic adjudication permits exactly
-  those two findings **only while the blob is unchanged**. Other scanner
-  findings or changes fail closed.
-- Live [validation run 43787962862](https://github.com/TenchiMisaki/romarr-fork-sync/actions/runs/43787962862)
-  completed the isolated merge, full-tree scanner/adjudication, Git history
-  scanner (exact merge-base through candidate), and source test prerequisite
-  installation with success. **Full Python test stage was running at the
-  latest observation**; its final result must be rechecked and not inferred.
-- Git ref disagreement is recorded in the staging manifest, with
-  `promotion_authorized=false`. The REST-pinned candidate is for isolated
-  testing only; it grants no unattended write permission.
+- Private draft PR #1 only. No installed scheduler, ROMarr fork `main`,
+  container, deployment, or public repository changes.
+- The full [validation run 43788781624](https://github.com/TenchiMisaki/romarr-fork-sync/actions/runs/43788781624)
+  **PASS** at private controller SHA `b3fb6be` with isolated non-force merge,
+  pinned Gitleaks working-tree/history checks, Python suite, exact-source
+  private artifact transfer, Alpine and browser Docker build/health/auth smoke,
+  Windows launcher and .NET server-address checks, self-contained desktop
+  package, and real native Windows EXE smoke proof.
+- The [earlier full Python run 43787962862](https://github.com/TenchiMisaki/romarr-fork-sync/actions/runs/43787962862)
+  recorded **4,132 passed, 23 skipped, 1 deselected**, with scanner and Git
+  history checks passed, for fork `74755b3` plus upstream `8ca782f`.
+- Gitleaks initially found two synthetic public RFC TOTP fixture tokens
+  in `tests/test_totp.py` lines 23/50; the exact known public blob
+  `8c6724d5ed3be5e3687a22cbc6aca533d435b96e` is identical on both
+  reviewed source tips. The staging adjudicator accepts those two specific
+  rule/path/line/blob findings only, blocking any others. An actual public
+  write remains subject to independent review and approval of the exception.
+- Authenticated GitHub REST and Git transport advertised disagreeing upstream
+  `main` refs (`8ca782f` versus `b142c40` at the initial accepted
+  staging run). The runner fetches the exact REST-pinned commit to test source,
+  verifies its object and accepted upstream baseline, and records disagreement.
+  **No merge promotion is permitted while the discrepancy persists.**
+- Latest direct upstream REST observation advanced to `740afe2`, while
+  personal fork `main` remained `74755b3`. Do not reuse earlier
+  cross-platform acceptance for this new upstream SHA.
+- One intermediate Python test run failed in a shared-`time.sleep`
+  monkeypatch test. The test passed elsewhere on the exact merged tree.
+  Current staging runs it in a separate Python process and executes all other
+  tests afterward; inspect latest execution receipts for a conclusive result.
+- The privately staged `scripts/promotion_gate.py` is **pure and write-free**:
+  it rejects stale or independently inconsistent heads, changed merge parents
+  or trees, incomplete source/test/scanner/review evidence, missing explicit
+  accepted policy, missing specific authorization and unsafe credential
+  boundaries. The associated negative-path tests were added at
+  `581ac82cf48536e941427ef1d95f12d411552abe`.
+  **Latest-head execution result: NOT VERIFIED at the time of this note.**
+  Inputs are untrusted claims; independently verified live data and
+  evidence binding are still needed in an eventual privileged publisher.
+- GitHub fork-main fast-forward-only scheduler remains the only installed
+  path, with its original scope and existing failure behavior. The staging
+  PR does not enable a replacement unattended scheduler.
 
-**Remaining:** exact-candidate Python results, independent privacy/provenance
-review, Docker/image and Windows/native EXE acceptance, evidence transfer
-and exact-head promotion with fresh source verification, negative-path
-security tests, failure deduplication, and approved private policy amendment.
-Do not publish, deploy, or activate unattended merging until all required
-gates are independently accepted.
+## Remaining acceptance gates — no automatic promotion
+
+1. Confirm exact current-head CI results, actual review findings and source
+   provenance; no inferred PASS from old commits.
+2. Complete independent outgoing-source privacy/provenance and authorized
+   fixture-exception review, including negative scanner cases.
+3. Implement independently verified source/test/artifact receipts and secure,
+   credential-separated expected-head publication. Do not execute candidate
+   source with publisher credentials or treat policy-test booleans as proof.
+4. Prove changed-tip, race, missing test, false PASS, corrupted artifact,
+   permission, 409/422/conflict, duplicate run and readback failure cases.
+5. Resolve Git-vs-REST ref identity for a publishable candidate.
+6. Add scheduled idempotency and deduplication of previously rejected source
+   pairs without obscuring real new issues or disabling notifications.
+7. Obtain a separately approved effective policy amendment and verify
+   approved staging promotion/dry-run before any unattended merge action.
 
 ## Rollback
 
