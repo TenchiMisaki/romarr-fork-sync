@@ -3,6 +3,8 @@ name: ROMarr fork sync v2 validation (staging only)
 on:
   pull_request:
     paths:
+      - scripts/sync.py
+      - tests/test_sync.py
       - scripts/merge_policy.py
       - scripts/validate_candidate.py
       - tests/test_merge_policy.py
