@@ -103,3 +103,52 @@ def receipt_transition(event, previous, decision, now_epoch, delivery_confirmed)
             raise NotificationBlocked("Cannot suppress without prior delivery")
         return dict(previous)
     raise NotificationBlocked("Unknown transition action")
+
+
+
+def build_notification(event, previous, now_epoch):
+    """Build a bounded, source-identified alert without delivery or side effects.
+
+    The caller must independently obtain and verify source SHAs and persist
+    actual delivery receipts. A returned message does NOT establish delivery.
+    Unknown/missing SHA evidence cannot be converted into a guessed alert.
+    """
+    decision = decide(event, previous, now_epoch)
+    action = decision["action"]
+    if action in ("NO_ALERT", "SUPPRESS_REPEAT"):
+        return None
+
+    outcome = event["outcome"]
+    if action == "ALERT" and outcome in FAILURES:
+        subject = f"ROMarr fork sync blocked: {outcome}"
+        next_step = ("Inspect current fork and upstream main refs, the private "
+                     "sync run, and the failure evidence. Preserve both histories; "
+                     "do not force-push or auto-merge.")
+    elif action == "RECOVERY" and outcome in (
+            "IDENTICAL", "AHEAD_NOOP", "FAST_FORWARD"):
+        subject = f"ROMarr fork sync recovery: {outcome}"
+        next_step = ("Independently verify current refs and the latest workflow. "
+                     "Keep the public publication-security gate in force.")
+    else:
+        # The retired v2 MERGE_VERIFIED outcome is retained for historical
+        # receipts, but may not authorize a new operational recovery message.
+        raise NotificationBlocked("Unsupported live notification transition")
+
+    # Only fixed strings and the fields validated by fingerprint() enter
+    # outbound text; caller-supplied diagnostics, tokens and links are ignored.
+    body = "\n".join((
+        subject,
+        "Repository: TenchiMisaki/romarr:main",
+        "Official upstream: BlizzHacker/romarr:main",
+        f"Fork SHA: {event['fork_sha']}",
+        f"Upstream SHA: {event['upstream_sha']}",
+        f"Outcome: {outcome}",
+        f"Next action: {next_step}",
+        "Note: formatting this message proves neither delivery nor a ref update.",
+    ))
+    return {
+        "action": action,
+        "fingerprint": decision["fingerprint"],
+        "subject": subject,
+        "body": body,
+    }
