@@ -41,9 +41,18 @@ class ScannerPolicyTests(unittest.TestCase):
         self.assertIn("candidate contains a Gitleaks ignore file", flow)
         self.assertIn("find \"$SOURCE\" -name '.gitleaksignore'", flow)
 
-    def test_history_scanner_displays_merge_patches(self):
+    def test_history_scanner_covers_raw_blobs_and_not_diff_output(self):
         flow = WORKFLOW.read_text(encoding="utf-8")
-        self.assertIn("--all --diff-merges=separate $BASE_SHA..HEAD", flow)
+        start = flow.index("      - name: Scan all newly reachable historical Git blobs")
+        end = flow.index("      - name: Run candidate Python tests", start)
+        history = flow[start:end]
+        self.assertIn("scripts/materialize_history_blobs.py", history)
+        self.assertIn('--base "$BASE_SHA" --head "$CANDIDATE_SHA"', history)
+        self.assertIn('-v "$BLOBS:/source:ro"', history)
+        self.assertIn("dir --redact --config /trusted/config.toml", history)
+        self.assertIn("trap 'rm -rf --", history)
+        self.assertNotIn("--diff-merges", history)
+        self.assertNotIn("git --redact", history)
 
     def test_synthetic_merge_created_marker_not_hidden_by_default_git_log(self):
         with tempfile.TemporaryDirectory() as tmp:
