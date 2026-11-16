@@ -9,6 +9,7 @@ import datetime as dt
 import os
 from pathlib import Path
 import re
+import selectors
 import subprocess
 import sys
 import time
@@ -17,6 +18,8 @@ SHA = re.compile(r"[0-9a-f]{40}\Z")
 MAX_COMMITS = 1000
 MAX_RECORDS = 100000
 MAX_CHANGED = 10000
+MAX_STDOUT = 8 * 1024 * 1024
+MAX_STDERR = 64 * 1024
 SENSITIVE_NAMES = frozenset((
     ".gitmodules", ".gitattributes", ".gitleaksignore", "id_rsa",
     "id_ed25519", "credentials.json", "secrets.json", "secrets.yaml",
@@ -31,7 +34,7 @@ class PreflightBlocked(ValueError):
 
 
 def git(source, *args):
-    """Read local trusted Git objects with inherited Git overrides removed."""
+    """Read bounded Git output without source writes or lazy object fetches."""
     env = {
         "PATH": os.environ.get("PATH", ""),
         "HOME": "/nonexistent",
@@ -39,18 +42,58 @@ def git(source, *args):
         "GIT_CONFIG_GLOBAL": "/dev/null",
         "GIT_TERMINAL_PROMPT": "0",
         "GIT_NO_REPLACE_OBJECTS": "1",
+        "GIT_NO_LAZY_FETCH": "1",
     }
     command = ["git", "--no-replace-objects", "-c", "core.hooksPath=/dev/null", *args]
+    process = None
     try:
-        result = subprocess.run(
-            command, cwd=source, env=env, capture_output=True,
-            timeout=90, check=False,
+        process = subprocess.Popen(
+            command, cwd=source, env=env, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
+        output = bytearray()
+        stderr_bytes = 0
+        records = 0
+        deadline = time.monotonic() + 90
+        with selectors.DefaultSelector() as selector:
+            selector.register(process.stdout, selectors.EVENT_READ, "stdout")
+            selector.register(process.stderr, selectors.EVENT_READ, "stderr")
+            while selector.get_map():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise PreflightBlocked("Local Git inspection timed out")
+                for key, _ in selector.select(timeout=remaining):
+                    chunk = os.read(key.fileobj.fileno(), 65536)
+                    if not chunk:
+                        selector.unregister(key.fileobj)
+                        continue
+                    if key.data == "stderr":
+                        stderr_bytes += len(chunk)
+                        if stderr_bytes > MAX_STDERR:
+                            raise PreflightBlocked("Local Git diagnostic output too large")
+                        continue
+                    if len(output) + len(chunk) > MAX_STDOUT:
+                        raise PreflightBlocked("Local Git output exceeds memory limit")
+                    records += chunk.count(b"\\0") if args[0] == "ls-tree" else (
+                        chunk.count(b"\\n") if args[0] == "rev-list" else 0
+                    )
+                    if records > (MAX_RECORDS if args[0] == "ls-tree" else MAX_COMMITS):
+                        raise PreflightBlocked("Local Git record count exceeds limit")
+                    output.extend(chunk)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or process.wait(timeout=remaining) != 0:
+            raise PreflightBlocked("Local Git identity/ancestry check failed")
+        return bytes(output)
     except (OSError, subprocess.SubprocessError):
         raise PreflightBlocked("Local Git collection unavailable") from None
-    if result.returncode:
-        raise PreflightBlocked("Local Git identity/ancestry check failed")
-    return result.stdout
+    finally:
+        if process is not None:
+            if process.poll() is None:
+                process.kill()
+                process.wait(timeout=5)
+            for stream in (process.stdout, process.stderr):
+                if stream is not None:
+                    stream.close()
 
 
 def tree(source, revision):
@@ -112,16 +155,22 @@ def inspect(source, before, after):
     head = git(source, "rev-parse", "--verify", "HEAD^{commit}").decode("ascii").strip()
     if head != after:
         raise PreflightBlocked("Local checkout head differs from expected upstream")
+    if git(source, "rev-parse", "--is-shallow-repository").strip() != b"false":
+        raise PreflightBlocked("Shallow or unverifiable Git history")
     git(source, "merge-base", "--is-ancestor", before, after)
     commits = git(source, "rev-list", "--reverse", before + ".." + after).splitlines()
     if (not commits or len(commits) > MAX_COMMITS or any(
             not SHA.fullmatch(c.decode("ascii", "replace")) for c in commits)):
         raise PreflightBlocked("Outgoing commit graph unavailable or too large")
     baseline = tree(source, before)
+    baseline_workflows = {p for p in baseline if p.startswith(b".github/workflows/")}
     seen = set()
     inspected = 0
     for commit in commits:
-        for path, metadata in tree(source, commit.decode("ascii")).items():
+        current = tree(source, commit.decode("ascii"))
+        if not baseline_workflows.issubset(current):
+            raise PreflightBlocked("Outgoing workflow deletion requires review")
+        for path, metadata in current.items():
             inspected += 1
             if inspected > MAX_RECORDS:
                 raise PreflightBlocked("Outgoing tree traversal exceeds limit")
