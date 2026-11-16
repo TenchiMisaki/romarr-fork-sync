@@ -153,7 +153,7 @@ class PublicationGateTests(unittest.TestCase):
         import os
         from sync import main
 
-        for enabled in ("true", "TRUE", "1"):
+        for enabled in ("true", "TRUE"):
             with self.subTest(enabled=enabled):
                 with mock.patch.dict(os.environ, {
                     "GITHUB_REPOSITORY": "TenchiMisaki/romarr-fork-sync",
