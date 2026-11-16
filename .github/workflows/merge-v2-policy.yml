@@ -1,7 +1,8 @@
-name: ROMarr fork sync v2 validation (staging only)
+name: ROMarr fork sync v2 policy and review-ready full acceptance
 
 on:
   pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
     paths:
       - scripts/sync.py
       - tests/test_sync.py
@@ -61,8 +62,23 @@ jobs:
           persist-credentials: false
       - name: Validate v2 classification without network or writes
         run: python3 -m unittest discover -s tests -p 'test_*.py' -v
+      - name: Report validation scope without mistaking skipped jobs for acceptance
+        env:
+          PR_DRAFT: ${{ github.event.pull_request.draft }}
+          EVENT_NAME: ${{ github.event_name }}
+        shell: bash
+        run: |
+          if [[ "$EVENT_NAME" == "pull_request" && "$PR_DRAFT" == "true" ]]; then
+            echo 'PASS: focused controller policy tests; full platform acceptance: NOT TESTED (draft PR)'
+          else
+            echo 'PASS: focused controller policy tests; full acceptance jobs must pass independently'
+          fi
 
   candidate:
+    # Draft updates run fast controller policy tests only. A review-ready PR
+    # runs the complete candidate, Docker, Windows and transfer acceptance.
+    # An older-head full pass never validates a newer draft head.
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.pull_request.draft == false }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
