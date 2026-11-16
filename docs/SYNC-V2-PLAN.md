@@ -1,9 +1,22 @@
-# Fork-main sync v2: staged implementation
+# Fork-main sync v2: staged implementation (historical)
 
-Status: **staged only**. This branch and PR must not change the installed
+> **SUPERSEDED DESIGN — November 16, 2026 PST.** The owner chose the simpler
+> **safe fast-forward or notify** model: identical = no-op; verified behind-only =
+> non-force fast-forward only after the effective security gates pass; ahead-only
+> = preserve and no-op; diverged, uncertain, or failed verification = no write
+> and actionable notification. **Do not implement or activate an unattended
+> two-parent merge publisher.** Private PRs #3 and #4 added credential-redirect
+> protection and a *read-only, not-yet-wired* Git path preflight. The existing
+> scheduler remains fast-forward-only, and public fork `main` was not modified.
+> The historical staging details below are preserved for engineering provenance,
+> **not an operative release plan**. Effective security publication rules in
+> the current Homelab `00` and `70` documents remain binding until separately
+> reviewed, owner-approved replacement text is published and read back.
+
+Historical status (before the November 16 change): **staged only**. This branch and PR must not change the installed
 `romarr-sync.yml` scheduler or fork `main` until the full acceptance gates pass.
 
-## Target behavior
+## Superseded v2 target behavior (historical only)
 
 - Identical: success/no-op.
 - Fork behind only with verified ancestry: existing non-force fast-forward.
@@ -125,7 +138,7 @@ Python/platform jobs were still executing. Do not promote a pending run.
   required protected documentation amendment are not installed/accepted.
   **A green five-job staging run does not make these checks PASS.**
 
-## Remaining acceptance gates — no automatic promotion
+## Superseded v2 acceptance gates — historical only
 
 1. Confirm exact current-head CI results, actual review findings and source
    provenance; no inferred PASS from old commits.
