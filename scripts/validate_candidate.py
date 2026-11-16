@@ -14,7 +14,7 @@ import subprocess
 import sys
 import time
 
-from source_integrity import SourceMismatch, verify_git_rest_ref
+from source_integrity import SourceMismatch, select_readonly_candidate_sha
 
 UPSTREAM_URL = "https://github.com/BlizzHacker/romarr.git"
 FORK_URL = "https://github.com/TenchiMisaki/romarr.git"
@@ -130,6 +130,7 @@ def main():
             raise CandidateBlocked("Branch moved during all 3 bounded attempts")
         print(f"Retrying transient source movement in 3s (attempt {attempt}/3)", flush=True)
         time.sleep(3)
+    upstream_transport_disagreement = False
     # Compare independent REST refs before attempting any merge or history
     # interpretation. If providers disagree, do not call it a source conflict.
     import urllib.request
@@ -158,14 +159,31 @@ def main():
         rest_name = rest_ref.get("ref")
         api_sha = (rest_ref.get("object") or {}).get("sha")
         try:
-            verify_git_rest_ref(repository, observed, rest_name, api_sha)
+            exact_sha, mismatched = select_readonly_candidate_sha(
+                repository, observed, rest_name, api_sha
+            )
         except SourceMismatch as exc:
+            raise CandidateBlocked(str(exc) + "; no merge or promotion") from None
+        if mismatched:
+            # Read-only diagnostics may test the exact REST-pinned commit.
+            # The staging manifest explicitly FORBIDS automatic promotion.
             print(
-                f"Source mismatch: {repository}; Git tip={observed}; "
-                f"REST tip={api_sha}; REST ref={rest_name}",
+                f"WARNING: {repository} Git tip={observed}; "
+                f"REST tip={api_sha}. Attempting exact REST-SHA candidate only.",
                 flush=True,
             )
-            raise CandidateBlocked(str(exc) + "; no merge or promotion") from None
+            outcome = git(
+                workspace, "fetch", "--quiet", "--no-tags", "upstream",
+                exact_sha, timeout=240, allow_failure=True
+            )
+            if outcome.returncode:
+                raise CandidateBlocked(
+                    "Cannot fetch exact REST-pinned upstream SHA from Git transport"
+                )
+            if ref(workspace, "FETCH_HEAD") != exact_sha:
+                raise CandidateBlocked("Fetched candidate SHA differs from REST-pinned SHA")
+            upstream = exact_sha
+            upstream_transport_disagreement = True
 
     # The fork's most recently accepted upstream merge incorporated this
     # baseline. A routine upstream advance must still contain that commit.
@@ -219,6 +237,7 @@ def main():
         "merge_base_sha": base, "candidate_sha": candidate,
         "candidate_tree_sha": ref(workspace, "HEAD^{tree}"),
         "remote_write": False, "promotion_authorized": False,
+        "upstream_git_rest_disagreement": upstream_transport_disagreement,
         "privacy_review": "NOT TESTED", "scanner": "NOT TESTED",
         "combined_native": "NOT TESTED", "docker_images": "NOT TESTED",
         "windows_native": "NOT TESTED",
