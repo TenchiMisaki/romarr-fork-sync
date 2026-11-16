@@ -14,6 +14,8 @@ import subprocess
 import sys
 import time
 
+from source_integrity import SourceMismatch, verify_git_rest_ref
+
 UPSTREAM_URL = "https://github.com/BlizzHacker/romarr.git"
 FORK_URL = "https://github.com/TenchiMisaki/romarr.git"
 SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -126,17 +128,8 @@ def main():
             raise CandidateBlocked("Branch moved during all 3 bounded attempts")
         print(f"Retrying transient source movement in 3s (attempt {attempt}/3)", flush=True)
         time.sleep(3)
-    # The fork's most recently verified upstream merge incorporated this exact
-    # official commit. A normal upstream advance must retain that ancestry.
-    # A history rewrite/rollback is NOT a routine merge candidate.
-    trusted_upstream = "3de9552dce4c18d895a97f7e20b6e2d0a7b0641d"
-    if git(workspace, "merge-base", "--is-ancestor", trusted_upstream, fork, allow_failure=True).returncode:
-        raise CandidateBlocked("Fork no longer contains trusted upstream baseline")
-    if git(workspace, "merge-base", "--is-ancestor", trusted_upstream, upstream, allow_failure=True).returncode:
-        raise CandidateBlocked("Upstream tip does not descend from trusted baseline; possible history rewrite")
-
-    # Separate API/Git remote ref agreement is required before attempting merge.
-    # GitHub's Git-upload endpoint and REST endpoint can temporarily disagree.
+    # Compare independent REST refs before attempting any merge or history
+    # interpretation. If providers disagree, do not call it a source conflict.
     import urllib.request
     for repository, observed in (
         ("BlizzHacker/romarr", upstream),
@@ -146,17 +139,36 @@ def main():
             f"https://api.github.com/repos/{repository}/git/ref/heads/main",
             headers={"Accept": "application/vnd.github+json",
                      "User-Agent": "romarr-sync-v2-staging",
-                     "X-GitHub-Api-Version": "2022-11-28"},
+                     "X-GitHub-Api-Version": "2022-11-28",
+                     "Cache-Control": "no-cache"},
         )
         try:
             with urllib.request.urlopen(request, timeout=20) as response:
                 rest_ref = json.loads(response.read().decode("utf-8"))
         except Exception as exc:
-            raise CandidateBlocked(f"Independent REST ref unavailable for {repository}: {type(exc).__name__}") from None
+            raise CandidateBlocked(
+                f"Independent REST ref unavailable for {repository}: {type(exc).__name__}"
+            ) from None
+        rest_name = rest_ref.get("ref")
         api_sha = (rest_ref.get("object") or {}).get("sha")
-        if rest_ref.get("ref") != "refs/heads/main" or api_sha != observed:
-            print(f"Git ref for {repository}: {observed}; REST ref: {api_sha}", flush=True)
-            raise CandidateBlocked("Git transport and independent REST refs disagree; no merge")
+        try:
+            verify_git_rest_ref(repository, observed, rest_name, api_sha)
+        except SourceMismatch as exc:
+            print(
+                f"Source mismatch: {repository}; Git tip={observed}; "
+                f"REST tip={api_sha}; REST ref={rest_name}",
+                flush=True,
+            )
+            raise CandidateBlocked(str(exc) + "; no merge or promotion") from None
+
+    # The fork's most recently accepted upstream merge incorporated this
+    # baseline. A routine upstream advance must still contain that commit.
+    trusted_upstream = "3de9552dce4c18d895a97f7e20b6e2d0a7b0641d"
+    if git(workspace, "merge-base", "--is-ancestor", trusted_upstream, fork, allow_failure=True).returncode:
+        raise CandidateBlocked("Fork no longer contains trusted upstream baseline")
+    if git(workspace, "merge-base", "--is-ancestor", trusted_upstream, upstream, allow_failure=True).returncode:
+        raise CandidateBlocked("Upstream tip does not descend from trusted baseline; possible history rewrite")
+
     base = git(workspace, "merge-base", fork, upstream).stdout.strip()
     if not SHA.fullmatch(base):
         raise CandidateBlocked("Merge-base invalid")
