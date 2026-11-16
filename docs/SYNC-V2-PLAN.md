@@ -83,6 +83,48 @@ Status: **staged only**. This branch and PR must not change the installed
   path, with its original scope and existing failure behavior. The staging
   PR does not enable a replacement unattended scheduler.
 
+## 2026-11-15/16 completion-phase engineering checkpoint
+
+**Latest staging implementation SHA:** `e617c5c26dcd82cdc454cd4b4ac12e3425669a19`
+([validation run 43793931831](https://github.com/TenchiMisaki/romarr-fork-sync/actions/runs/43793931831)).
+At last verification, the **policy job PASS: 115/115**; the exact-candidate
+Python/platform jobs were still executing. Do not promote a pending run.
+
+- `scripts/verified_git_bundle.py` preserves the **actual candidate commit**,
+  its exact Git tree and both parents as an internal private artifact and
+  verifies it without checking out candidate code or supplying a write token.
+  [Run 43792723104](https://github.com/TenchiMisaki/romarr-fork-sync/actions/runs/43792723104)
+  **PASS** for all five staging jobs, including the read-only object-transfer
+  preflight, at controller `8aecebc`.
+- `scripts/publisher_transaction.py` models the documented GraphQL
+  `updateRefs` atomic compare-and-swap using exact `beforeOid`,
+  `afterOid`, `refs/heads/main`, and `force=false`. Its pure tests
+  block stale tips, unverified object import, wrong parent/tree, missing
+  policy approval, altered protection, incomplete validation and failed
+  independent readback. **The code does not issue GitHub writes or import
+  commits to the public destination.** Inputs are claims until a separate
+  trusted evidence collector independently attests them.
+- The existing `scripts/sync.py` is patched **on this draft branch only**
+  to treat verified AHEAD ONLY as a successful preserve-and-no-write outcome.
+  Invalid ancestry/ambiguous states still block; DIVERGED remains blocked
+  until the separately approved publisher is installed.
+- **Confirmed release blocker:** GitHub REST branch metadata identifies
+  the public fork's `main` as protected, but the connected integration's
+  branch-protection API returns HTTP 403. Specific required checks/permissions
+  cannot be independently certified in this access context. Do not disable,
+  bypass or assume compliance.
+- **Confirmed source-integrity restriction:** GitHub Git-transport and
+  authenticated REST advertised different official `main` SHAs during prior
+  live runs. The REST-pinned candidate may be tested read-only, but the
+  current publisher gate specifically rejects unresolved transport
+  disagreement. A future accepted reconciliation requires its own security
+  review, regression tests and owner-approved policy.
+- **No trusted publisher exists yet.** The default-branch code, separate
+  credential scope, isolated Actions environment, readback/error handling,
+  exact run-bound attestation, validated public payload/privacy review and
+  required protected documentation amendment are not installed/accepted.
+  **A green five-job staging run does not make these checks PASS.**
+
 ## Remaining acceptance gates — no automatic promotion
 
 1. Confirm exact current-head CI results, actual review findings and source
