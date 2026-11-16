@@ -16,6 +16,7 @@ on:
       - tests/test_adjudicate_scan.py
       - scripts/package_candidate.py
       - ci/Dockerfile.candidate-tests
+      - ci/gitleaks-trusted.toml
       - ci/pytest_git_shape_adapter.py
       - tests/test_package_export_attrs.py
       - scripts/verify_candidate_artifact.py
@@ -132,6 +133,23 @@ jobs:
                       raise SystemExit("BLOCKED: invalid pinned source identity: " + key)
                   out.write(key + "=" + sha + "\n")
           PY
+      - name: Bind trusted scanner rules and reject candidate-controlled suppressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = 'TenchiMisaki/romarr-fork-sync'
+          SOURCE="$RUNNER_TEMP/romarr-v2-candidate"
+          test -d "$SOURCE"
+          test -f "$GITHUB_WORKSPACE/ci/gitleaks-trusted.toml"
+          # Source-controlled ignore files can hide findings before trusted adjudication.
+          if find "$SOURCE" -name '.gitleaksignore' -print -quit | grep -q .; then
+            echo 'BLOCKED: candidate contains a Gitleaks ignore file'
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/romarr-v2-scanner-trusted"
+          cp "$GITHUB_WORKSPACE/ci/gitleaks-trusted.toml" "$RUNNER_TEMP/romarr-v2-scanner-trusted/config.toml"
+          : > "$RUNNER_TEMP/romarr-v2-scanner-trusted/.gitleaksignore"
+          chmod 0444 "$RUNNER_TEMP/romarr-v2-scanner-trusted/config.toml" "$RUNNER_TEMP/romarr-v2-scanner-trusted/.gitleaksignore"
       - name: Scan candidate tree and classify exact known public test vectors
         shell: bash
         run: |
@@ -142,8 +160,10 @@ jobs:
           docker run --rm --network none --read-only \
             -v "$RUNNER_TEMP/romarr-v2-candidate:/source:ro" \
             -v "$RUNNER_TEMP/romarr-v2-scanner-private:/report" \
+            -v "$RUNNER_TEMP/romarr-v2-scanner-trusted:/trusted:ro" \
             ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:b109bc5f8f76a38196a3e413704fc5b9e3c32360bce4e4b603bd6f45b3721dbb \
-            dir --redact --report-format json --report-path /report/findings.json /source
+            dir --redact --config /trusted/config.toml --gitleaks-ignore-path /trusted \
+            --ignore-gitleaks-allow --report-format json --report-path /report/findings.json /source
           scan_exit="$?"
           set -e
           python3 scripts/adjudicate_scan.py \
@@ -161,8 +181,10 @@ jobs:
           fi
           docker run --rm --network none --read-only \
             -v "$RUNNER_TEMP/romarr-v2-candidate:/source:ro" \
+            -v "$RUNNER_TEMP/romarr-v2-scanner-trusted:/trusted:ro" \
             ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:b109bc5f8f76a38196a3e413704fc5b9e3c32360bce4e4b603bd6f45b3721dbb \
-            git --redact --log-opts="--all $BASE_SHA..HEAD" /source
+            git --redact --config /trusted/config.toml --gitleaks-ignore-path /trusted \
+            --ignore-gitleaks-allow --log-opts="--all --diff-merges=separate $BASE_SHA..HEAD" /source
       - name: Run candidate Python tests without controller checkout or credentials
         shell: bash
         run: |
