@@ -33,29 +33,42 @@ Status: **staged only**. This branch and PR must not change the installed
 
 ## Current scope and verified staging evidence
 
-- Strict pure classifier and 15 regression tests: **PASS** on GitHub Actions.
-- Unprivileged, disposable Git checkout that fetches the exact observed source
-  SHAs and requires two stable remote observations with at most three attempts.
-- Verified non-force candidate construction only when current upstream history
-  descends from the last accepted upstream parent and independent REST/Git refs
-  agree. No candidate source is run with a write credential.
-- Staged pinned Gitleaks whole-tree scan and merged-source Python test steps:
-  **NOT EXECUTED** because source identity/history blocked in live probe.
-- Docker image builds, Windows native EXE validation, history secret scanning,
-  independent privacy review, evidence promotion and non-force publishing:
-  **NOT IMPLEMENTED / NOT TESTED**.
+- Private draft PR #1; installed scheduler and public ROMarr fork remain unchanged.
+- Verified v2 classification, REST/Git source integrity, and exact-blob scanner
+  adjudication: **47 decision tests PASS** on GitHub Actions head
+  `3acbd32923519be61cdeeeeb51a6d3ff646bf470`.
+- Source discrepancy confirmed using authenticated GitHub REST: Git transport
+  repeatedly advertised `b142c40` while REST upstream main advanced through
+  `ee3636a` to `8ca782f`. The Git-transport commit is not a descendant
+  of the previously accepted upstream baseline; do not use it as a merge tip.
+- Isolated exact REST-pinned non-force merge successfully constructed for
+  fork `74755b3` + upstream `8ca782f`; the merged tree SHA was
+  `b534f08317385673d0b061f95a6921745756b93c`. The candidate's commit
+  SHA varies with runner Git committer timestamps, so the tree and exact two
+  parents, not an earlier candidate SHA, identify equivalent content.
+- The pinned Gitleaks v8.30.1 amd64 container digest is independently
+  confirmed from the official package listing. Initial full-tree scan found
+  two `generic-api-key` hits in `tests/test_totp.py`, at lines 23 and 50.
+  The corresponding file blob `8c6724d5ed3be5e3687a22cbc6aca533d435b96e`
+  is byte-identical on both source tips, and contains public synthetic TOTP
+  fixtures. A narrowly scoped deterministic adjudication permits exactly
+  those two findings **only while the blob is unchanged**. Other scanner
+  findings or changes fail closed.
+- Live [validation run 43787962862](https://github.com/TenchiMisaki/romarr-fork-sync/actions/runs/43787962862)
+  completed the isolated merge, full-tree scanner/adjudication, Git history
+  scanner (exact merge-base through candidate), and source test prerequisite
+  installation with success. **Full Python test stage was running at the
+  latest observation**; its final result must be rechecked and not inferred.
+- Git ref disagreement is recorded in the staging manifest, with
+  `promotion_authorized=false`. The REST-pinned candidate is for isolated
+  testing only; it grants no unattended write permission.
 
-Observed 2026-11-16 UTC: REST upstream main returned `ee3636a`, while Git
-transport repeatedly advertised `b142c40`. The latter is 511 commits behind
-and one ahead of the former in verified GitHub comparison. The initial disposable
-merge conflicted on binary `docs/img/hub-plugins.png`. A stronger trusted
-baseline gate then blocked the candidate before any scanner/test step at
-`00b00d62105503e911672c8412add31a71e62b58`.
-Do not presume this is an ordinary new upstream revision or a confirmed
-force-push; reconcile the two different ref observations first.
-
-No automatic merge promotion, fork-main changes, production updates, or relaxed
-guardrails are included. The installed scheduled workflow remains unchanged.
+**Remaining:** exact-candidate Python results, independent privacy/provenance
+review, Docker/image and Windows/native EXE acceptance, evidence transfer
+and exact-head promotion with fresh source verification, negative-path
+security tests, failure deduplication, and approved private policy amendment.
+Do not publish, deploy, or activate unattended merging until all required
+gates are independently accepted.
 
 ## Rollback
 
