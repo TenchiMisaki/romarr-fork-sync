@@ -174,7 +174,7 @@ def main():
         return 2
     finally:
         print("================ DIAGNOSTIC FINISH ================", flush=True)
-        print("Local finish: " + dt.datetime.now().astzone().isoformat()
+        print("Local finish: " + dt.datetime.now().astimezone().isoformat()
               + "; elapsed_seconds=" + str(round(time.monotonic() - start, 2)), flush=True)
     return 0
 
