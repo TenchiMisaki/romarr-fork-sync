@@ -29,7 +29,7 @@ def verify(inventory, findings, scanner_exit):
         segments = filename.split("/")
         if (not segments or filename.startswith("/")
                 or any(not part or part in (".", "..", ".git") for part in segments)
-                or any(ord(ch) < 32 or ord(ch) == 127 or ch == "\\\\" for ch in filename)
+                or any(ord(ch) < 32 or ord(ch) == 127 or ch == "\\" for ch in filename)
                 or (len(segments) == 1 and filename != row["oid"] + ".txt")
                 or (len(segments) > 1 and segments[0] != row["oid"])):
             raise ValueError("Unsafe or mismatched trusted scan path")
