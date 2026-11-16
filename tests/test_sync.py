@@ -21,9 +21,23 @@ class ClassificationTests(unittest.TestCase):
     def test_behind_only_fast_forward(self):
         self.assertEqual(classify(A, B, comparison("behind", 0, 2)), "fast-forward")
 
-    def test_ahead_is_blocked(self):
+    def test_verified_ahead_only_is_noop(self):
+        self.assertEqual(
+            classify(A, B, comparison("ahead", 1, 0, A, A)),
+            "ahead-noop",
+        )
+
+    def test_ahead_with_unsupported_ancestry_is_blocked(self):
         with self.assertRaises(SyncBlocked):
-            classify(A, B, comparison("ahead", 1, 0))
+            classify(A, B, comparison("ahead", 1, 0, A, B))
+
+    def test_ahead_with_invalid_counts_is_blocked(self):
+        with self.assertRaises(SyncBlocked):
+            classify(A, B, comparison("ahead", 1, 1, A, A))
+
+    def test_boolean_compare_count_is_blocked(self):
+        with self.assertRaises(SyncBlocked):
+            classify(A, B, comparison("ahead", True, 0, A, A))
 
     def test_diverged_is_blocked(self):
         with self.assertRaises(SyncBlocked):
