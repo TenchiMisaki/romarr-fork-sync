@@ -31,10 +31,31 @@ Status: **staged only**. This branch and PR must not change the installed
 8. Obtain and publish separately reviewed changes to the protected Homelab
    GitHub procedure before extending standing unattended merge authorization.
 
-## Current scope of this PR
+## Current scope and verified staging evidence
 
-The pure classifier and regression tests only. No automatic merge promotion,
-branch updates, secret-scanner assumptions, or relaxed guardrails.
+- Strict pure classifier and 15 regression tests: **PASS** on GitHub Actions.
+- Unprivileged, disposable Git checkout that fetches the exact observed source
+  SHAs and requires two stable remote observations with at most three attempts.
+- Verified non-force candidate construction only when current upstream history
+  descends from the last accepted upstream parent and independent REST/Git refs
+  agree. No candidate source is run with a write credential.
+- Staged pinned Gitleaks whole-tree scan and merged-source Python test steps:
+  **NOT EXECUTED** because source identity/history blocked in live probe.
+- Docker image builds, Windows native EXE validation, history secret scanning,
+  independent privacy review, evidence promotion and non-force publishing:
+  **NOT IMPLEMENTED / NOT TESTED**.
+
+Observed 2026-11-16 UTC: REST upstream main returned `ee3636a`, while Git
+transport repeatedly advertised `b142c40`. The latter is 511 commits behind
+and one ahead of the former in verified GitHub comparison. The initial disposable
+merge conflicted on binary `docs/img/hub-plugins.png`. A stronger trusted
+baseline gate then blocked the candidate before any scanner/test step at
+`00b00d62105503e911672c8412add31a71e62b58`.
+Do not presume this is an ordinary new upstream revision or a confirmed
+force-push; reconcile the two different ref observations first.
+
+No automatic merge promotion, fork-main changes, production updates, or relaxed
+guardrails are included. The installed scheduled workflow remains unchanged.
 
 ## Rollback
 
