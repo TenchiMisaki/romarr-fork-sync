@@ -35,7 +35,9 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
-      - name: Prepare isolated current upstream/fork merge (no write token)
+      - name: Prepare isolated current upstream/fork merge (read-only API token)
+        env:
+          ROMARR_READ_TOKEN: ${{ github.token }}
         run: >-
           python3 scripts/validate_candidate.py
           --workspace "$RUNNER_TEMP/romarr-v2-candidate"
