@@ -1,5 +1,6 @@
 """Actual temporary Git-history tests for the read-only FF path preflight."""
 import os
+from unittest import mock
 from pathlib import Path
 import subprocess
 import sys
@@ -24,9 +25,17 @@ class FastForwardPathTests(unittest.TestCase):
         self.base = self.git("rev-parse", "HEAD")
 
     def git(self, *args):
+        env = {
+            "PATH": os.environ.get("PATH", ""),
+            "HOME": "/nonexistent",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_NO_LAZY_FETCH": "1",
+        }
         result = subprocess.run(
             ["git", "-c", "core.hooksPath=/dev/null", *args],
-            cwd=self.repo, check=True, capture_output=True, text=True,
+            cwd=self.repo, env=env, check=True, capture_output=True, text=True,
         )
         return result.stdout.strip()
 
@@ -91,6 +100,30 @@ class FastForwardPathTests(unittest.TestCase):
     def test_identical_rejected(self):
         with self.assertRaisesRegex(PreflightBlocked, "Invalid expected upstream"):
             inspect(self.repo, self.base, self.base)
+
+    def test_shallow_repository_rejected(self):
+        self.write("docs/next.md", "safe\n")
+        head = self.commit("new commit")
+        (self.repo / ".git" / "shallow").write_text(head + "\n", encoding="ascii")
+        with self.assertRaisesRegex(PreflightBlocked, "Shallow"):
+            inspect(self.repo, self.base, head)
+
+    def test_deleted_existing_workflow_rejected_even_if_restored(self):
+        self.write(".github/workflows/original.yml", "name: baseline\n")
+        self.base = self.commit("existing workflow")
+        (self.repo / ".github/workflows/original.yml").unlink()
+        self.commit("delete workflow")
+        self.write(".github/workflows/original.yml", "name: baseline\n")
+        head = self.commit("restore workflow")
+        with self.assertRaisesRegex(PreflightBlocked, "workflow deletion"):
+            inspect(self.repo, self.base, head)
+
+    def test_fixture_git_ignores_inherited_repository_override(self):
+        with mock.patch.dict(os.environ, {
+            "GIT_DIR": "/definitely/not/this/repository",
+            "GIT_WORK_TREE": "/definitely/not/this/repository",
+        }):
+            self.assertEqual(self.git("rev-parse", "HEAD"), self.base)
 
 
 if __name__ == "__main__":
