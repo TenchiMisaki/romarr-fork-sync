@@ -6,6 +6,8 @@ on:
       - scripts/merge_policy.py
       - scripts/validate_candidate.py
       - tests/test_merge_policy.py
+      - scripts/source_integrity.py
+      - tests/test_source_integrity.py
       - .github/workflows/merge-v2-policy.yml
   workflow_dispatch:
 
@@ -21,7 +23,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Validate v2 classification without network or writes
-        run: python3 -m unittest discover -s tests -p 'test_merge_policy.py' -v
+        run: python3 -m unittest discover -s tests -p 'test_*.py' -v
 
   candidate:
     runs-on: ubuntu-24.04
@@ -44,6 +46,19 @@ jobs:
             -v "$RUNNER_TEMP/romarr-v2-candidate:/source:ro" \
             ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:b109bc5f8f76a38196a3e413704fc5b9e3c32360bce4e4b603bd6f45b3721dbb \
             dir --redact /source
+      - name: Scan outgoing Git history (exact merge-base through candidate)
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE_SHA="$(python3 -c 'import json,os;print(json.load(open(os.environ["RUNNER_TEMP"]+"/romarr-v2-manifest.json"))["merge_base_sha"])')"
+          if [[ ! "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo 'BLOCKED: invalid merge-base SHA'
+            exit 2
+          fi
+          docker run --rm --network none --read-only \
+            -v "$RUNNER_TEMP/romarr-v2-candidate:/source:ro" \
+            ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:b109bc5f8f76a38196a3e413704fc5b9e3c32360bce4e4b603bd6f45b3721dbb \
+            git --redact --log-opts="--all $BASE_SHA..HEAD" /source
       - name: Install candidate source test prerequisites
         working-directory: ${{ runner.temp }}/romarr-v2-candidate
         run: |
