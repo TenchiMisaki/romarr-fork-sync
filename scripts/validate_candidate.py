@@ -80,27 +80,38 @@ def main():
     git(workspace, "remote", "add", "upstream", UPSTREAM_URL)
     if git(workspace, "remote", "get-url", "upstream").stdout.strip() != UPSTREAM_URL:
         raise CandidateBlocked("Upstream remote identity mismatch")
-    # New upstream commits are a transient read-race, not a reason to reset a fork.
-    # Bounded refetches only; require two consecutive stable remote observations.
+    # Ask the remote for its exact tip first. GitHub's advertised main during
+    # a fetch can lag a fresh ls-remote observation; fetch by observed object ID.
+    # Two consecutive observations are required, with three bounded attempts.
     for attempt in range(1, 4):
-        git(workspace, "fetch", "--quiet", "--no-tags", "fork", "main", timeout=240)
+        fork_observed = git(workspace, "ls-remote", "--heads", "fork", "main").stdout.split()
+        upstream_observed = git(workspace, "ls-remote", "--heads", "upstream", "main").stdout.split()
+        if not fork_observed or not upstream_observed:
+            raise CandidateBlocked("Remote main ref unavailable")
+        fork_want, upstream_want = fork_observed[0], upstream_observed[0]
+        if not SHA.fullmatch(fork_want) or not SHA.fullmatch(upstream_want):
+            raise CandidateBlocked("Remote returned invalid SHA")
+        # These fetch operations are read-only; a changed tip requires an
+        # entirely new candidate, never an update of a previously tested one.
+        git(workspace, "fetch", "--quiet", "--no-tags", "fork", fork_want, timeout=240)
         fork = ref(workspace, "FETCH_HEAD")
-        git(workspace, "fetch", "--quiet", "--no-tags", "upstream", "main", timeout=240)
+        git(workspace, "fetch", "--quiet", "--no-tags", "upstream", upstream_want, timeout=240)
         upstream = ref(workspace, "FETCH_HEAD")
+        if fork != fork_want or upstream != upstream_want:
+            raise CandidateBlocked("Exact-object fetch did not match requested SHA")
         stable = True
         for stability_pass in range(1, 3):
-            fork_observed = git(workspace, "ls-remote", "--heads", "fork", "main").stdout.split()
-            upstream_observed = git(workspace, "ls-remote", "--heads", "upstream", "main").stdout.split()
-            if not fork_observed or not upstream_observed:
-                raise CandidateBlocked("Remote tip unavailable")
-            fork_live, upstream_live = fork_observed[0], upstream_observed[0]
-            if not SHA.fullmatch(fork_live) or not SHA.fullmatch(upstream_live):
-                raise CandidateBlocked("Remote returned invalid SHA")
+            fork_check = git(workspace, "ls-remote", "--heads", "fork", "main").stdout.split()
+            upstream_check = git(workspace, "ls-remote", "--heads", "upstream", "main").stdout.split()
+            if not fork_check or not upstream_check:
+                raise CandidateBlocked("Remote main unavailable during stability check")
+            fork_live, upstream_live = fork_check[0], upstream_check[0]
             if fork_live != fork or upstream_live != upstream:
                 stable = False
                 print(
-                    f"Transient source movement: attempt {attempt}/3; stability pass "
-                    f"{stability_pass}/2; fork fetched={fork} observed={fork_live}; "
+                    f"Transient branch movement: attempt {attempt}/3, "
+                    f"stability pass {stability_pass}/2; "
+                    f"fork fetched={fork} observed={fork_live}; "
                     f"upstream fetched={upstream} observed={upstream_live}; "
                     f"elapsed={time.monotonic() - START:.1f}s",
                     flush=True,
