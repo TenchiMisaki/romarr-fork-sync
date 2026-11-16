@@ -88,9 +88,16 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt pytest "mcp==1.30.0"
           python -m pip install "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/b0c7885c057730c42608c5570359166128bbe3eb.tar.gz"
-      - name: Run merged-source offline Python tests
+      - name: Run shared-time monkeypatch regression in isolated Python process
         working-directory: ${{ runner.temp }}/romarr-v2-candidate
-        run: python -m pytest tests/ -q
+        run: >-
+          python -m pytest -q
+          tests/test_retained_collection.py::test_manually_stopped_torrent_after_resume_fails_without_polling
+      - name: Run remaining merged-source offline Python tests
+        working-directory: ${{ runner.temp }}/romarr-v2-candidate
+        run: >-
+          python -m pytest tests/ -q
+          --deselect=tests/test_retained_collection.py::test_manually_stopped_torrent_after_resume_fails_without_polling
       - name: Recheck exact tested tree and package read-only source
         run: >-
           python3 scripts/package_candidate.py
