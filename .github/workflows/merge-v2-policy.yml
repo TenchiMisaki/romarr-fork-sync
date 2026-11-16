@@ -16,6 +16,7 @@ on:
       - tests/test_adjudicate_scan.py
       - scripts/package_candidate.py
       - ci/Dockerfile.candidate-tests
+      - ci/pytest_git_shape_adapter.py
       - tests/test_package_export_attrs.py
       - scripts/verify_candidate_artifact.py
       - tests/test_candidate_artifact.py
@@ -172,6 +173,7 @@ jobs:
           test -d "$RUNNER_TEMP/romarr-v2-candidate"
           mkdir -p "$RUNNER_TEMP/romarr-v2-trusted-image"
           cp "$GITHUB_WORKSPACE/ci/Dockerfile.candidate-tests" "$RUNNER_TEMP/romarr-v2-trusted-image/Dockerfile"
+          cp "$GITHUB_WORKSPACE/ci/pytest_git_shape_adapter.py" "$RUNNER_TEMP/romarr-v2-trusted-image/pytest_git_shape_adapter.py"
           docker build --progress=plain --tag romarr-v2-source-tests:staging "$RUNNER_TEMP/romarr-v2-trusted-image"
           name="romarr-v2-source-tests"
           trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
