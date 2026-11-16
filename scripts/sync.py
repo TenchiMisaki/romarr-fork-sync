@@ -153,6 +153,13 @@ def main():
     if os.getenv("SYNC_ENABLED", "false").lower() != "true":
         print("PASS: automatic writes are DISARMED; no write. Set ROMARR_SYNC_ENABLED=true only after dry-run acceptance.", flush=True)
         return
+    # Public fork-main writes require an accepted, independently verified
+    # outgoing-history privacy/secret gate. The current scheduled runner does
+    # not yet implement that gate; do not infer acceptance from an Actions
+    # variable, previous source tests, or a read-only path preflight.
+    raise SyncBlocked(
+        "public fast-forward security gate not integrated; preserving fork main"
+    )
     # Recheck identities and exact current tips immediately before the one permitted write.
     get_repository(UPSTREAM, token)
     get_repository(FORK, token)

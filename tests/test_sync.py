@@ -118,5 +118,65 @@ class ApiRedirectSafetyTests(unittest.TestCase):
                 api("GET", "/repos/BlizzHacker/romarr", "test-only-placeholder")
 
 
+class PublicationGateTests(unittest.TestCase):
+    """The installed runner must not publish without the approved security gate."""
+
+    def test_enabled_fast_forward_is_blocked_before_write(self):
+        from unittest import mock
+        import os
+        from sync import main
+
+        with mock.patch.dict(os.environ, {
+            "GITHUB_REPOSITORY": "TenchiMisaki/romarr-fork-sync",
+            "GITHUB_EVENT_NAME": "schedule",
+            "ROMARR_FORK_TOKEN": "synthetic-test-token",
+            "SYNC_ENABLED": "true",
+            "SYNC_DRY_RUN": "false",
+        }):
+            with mock.patch("sync.get_repository", side_effect=[
+                {"full_name": "BlizzHacker/romarr"},
+                {"full_name": "TenchiMisaki/romarr"},
+            ]):
+                with mock.patch("sync.get_head", side_effect=[A, B]):
+                    with mock.patch("sync.api", return_value=comparison(
+                        "behind", 0, 2, A, B
+                    )) as request:
+                        with self.assertRaisesRegex(
+                            SyncBlocked, "security gate not integrated"
+                        ):
+                            main()
+                        self.assertEqual(request.call_count, 1)
+                        self.assertEqual(request.call_args.args[0], "GET")
+
+    def test_unverified_gate_has_no_enabled_write_bypass(self):
+        from unittest import mock
+        import os
+        from sync import main
+
+        for enabled in ("true", "TRUE"):
+            with self.subTest(enabled=enabled):
+                with mock.patch.dict(os.environ, {
+                    "GITHUB_REPOSITORY": "TenchiMisaki/romarr-fork-sync",
+                    "GITHUB_EVENT_NAME": "workflow_dispatch",
+                    "ROMARR_FORK_TOKEN": "synthetic-test-token",
+                    "SYNC_ENABLED": enabled,
+                    "SYNC_DRY_RUN": "false",
+                }):
+                    with mock.patch("sync.get_repository", side_effect=[
+                        {"full_name": "BlizzHacker/romarr"},
+                        {"full_name": "TenchiMisaki/romarr"},
+                    ]):
+                        with mock.patch("sync.get_head", side_effect=[A, B]):
+                            with mock.patch("sync.api", return_value=comparison(
+                                "behind", 0, 2, A, B
+                            )) as request:
+                                with self.assertRaises(SyncBlocked):
+                                    main()
+                                self.assertEqual(
+                                    [c.args[0] for c in request.call_args_list],
+                                    ["GET"],
+                                )
+
+
 if __name__ == "__main__":
     unittest.main()
