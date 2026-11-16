@@ -28,3 +28,24 @@ def verify_git_rest_ref(repository, git_sha, rest_ref, rest_sha):
     if git_sha != rest_sha:
         raise SourceMismatch("Git and REST main refs disagree")
     return git_sha
+
+
+def select_readonly_candidate_sha(repository, git_sha, rest_ref, rest_sha):
+    """Return (pinned SHA, transport_mismatch) for a disposable candidate only.
+
+    A mismatched upstream transport ref may be diagnosed through an exact REST
+    SHA fetch, but this result NEVER licenses automatic branch promotion.
+    Fork ref disagreement always fails closed.
+    """
+    if repository not in ("BlizzHacker/romarr", "TenchiMisaki/romarr"):
+        raise SourceMismatch("Unexpected repository identity")
+    if rest_ref != "refs/heads/main":
+        raise SourceMismatch("REST ref was not heads/main")
+    for label, value in (("Git", git_sha), ("REST", rest_sha)):
+        if not isinstance(value, str) or not SHA_RE.fullmatch(value):
+            raise SourceMismatch(f"Invalid {label} ref SHA")
+    if rest_sha == git_sha:
+        return rest_sha, False
+    if repository != "BlizzHacker/romarr":
+        raise SourceMismatch("Fork Git and REST main refs disagree")
+    return rest_sha, True
