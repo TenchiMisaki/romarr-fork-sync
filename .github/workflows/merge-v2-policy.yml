@@ -15,6 +15,7 @@ on:
       - scripts/adjudicate_scan.py
       - tests/test_adjudicate_scan.py
       - scripts/package_candidate.py
+      - tests/test_package_export_attrs.py
       - scripts/verify_candidate_artifact.py
       - tests/test_candidate_artifact.py
       - scripts/promotion_gate.py
