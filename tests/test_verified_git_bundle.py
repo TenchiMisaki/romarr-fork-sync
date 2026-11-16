@@ -105,6 +105,19 @@ class BundleTransportTests(unittest.TestCase):
             with self.assertRaises(BundleBlocked):
                 create_bundle(repo, receipt, bundle)
 
+    def test_relative_output_is_resolved_before_changing_git_cwd(self):
+        with tempfile.TemporaryDirectory() as path:
+            root = Path(path)
+            repo, receipt, _ = build_case(root)
+            import os
+            from unittest.mock import patch
+            with patch("os.getcwd", return_value=str(root)):
+                # Path.resolve consults cwd; Git must target the original caller dir.
+                result = create_bundle(repo, receipt, "relative.bundle")
+            self.assertEqual(result["git_bundle_sha256"], __import__("hashlib").sha256((root / "relative.bundle").read_bytes()).hexdigest())
+            self.assertTrue((root / "relative.bundle").is_file())
+            self.assertFalse((repo / "relative.bundle").exists())
+
     def test_preexisting_bundle_is_not_overwritten(self):
         with tempfile.TemporaryDirectory() as path:
             root = Path(path)
