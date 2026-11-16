@@ -11,7 +11,7 @@ This **private** automation repository contains the existing fast-forward-only c
 | IDENTICAL | No-op; no write |
 | BEHIND ONLY | Non-force fast-forward **only after** all current independent security, source, protection, authorization, and readback requirements pass |
 | AHEAD ONLY | Preserve fork-only commits; successful no-op |
-| DIVERGED | Preserve both histories; **no automatic merge, rebase, reset, force-push, or write**; provide actionable notification |
+| DIVERGED | Preserve both histories; **no automatic merge, rebase, reset, force-push, or write**. After verified stable refs, issue a GitHub Actions warning with zero exit (expected no-write); the existing separate read-only status watch continues to report divergence as **FAIL**. This does not establish delivered notification. |
 | UNKNOWN, changed refs, source mismatch, or failed security/permission checks | Fail closed; no write; provide actionable notification |
 
 The public fork's relationship is dynamic; read actual fresh GitHub refs before interpreting a run. A workflow `success` is neither publication proof nor acceptance of unrelated security checks.

@@ -39,9 +39,22 @@ class ClassificationTests(unittest.TestCase):
         with self.assertRaises(SyncBlocked):
             classify(A, B, comparison("ahead", True, 0, A, A))
 
-    def test_diverged_is_blocked(self):
+    def test_verified_divergence_is_expected_no_write(self):
+        self.assertEqual(classify(A, B, comparison("diverged", 1, 2, A, "c" * 40)), "diverged-noop")
+
+    def test_diverged_invalid_merge_base_is_blocked(self):
+        for common in (None, "bad", True):
+            with self.subTest(common=common), self.assertRaises(SyncBlocked):
+                classify(A, B, comparison("diverged", 1, 2, A, common))
+
+    def test_diverged_merge_base_equal_to_either_tip_is_blocked(self):
+        for common in (A, B):
+            with self.subTest(common=common), self.assertRaises(SyncBlocked):
+                classify(A, B, comparison("diverged", 1, 2, A, common))
+
+    def test_diverged_equal_tips_is_blocked(self):
         with self.assertRaises(SyncBlocked):
-            classify(A, B, comparison("diverged", 1, 2))
+            classify(A, A, comparison("diverged", 1, 2, A, A))
 
     def test_false_ancestry_is_blocked(self):
         with self.assertRaises(SyncBlocked):
@@ -176,6 +189,79 @@ class PublicationGateTests(unittest.TestCase):
                                     [c.args[0] for c in request.call_args_list],
                                     ["GET"],
                                 )
+
+
+
+class DivergedScheduleSafetyTests(unittest.TestCase):
+    """Expected no-write divergence must never bypass identity or stability gates."""
+
+    def test_verified_divergence_is_warning_noop_for_schedule_and_dispatch(self):
+        import io
+        import os
+        from contextlib import redirect_stdout
+        from unittest import mock
+        from sync import main
+
+        for event in ("schedule", "workflow_dispatch"):
+            for enabled in ("true", "false"):
+                with self.subTest(event=event, enabled=enabled):
+                    env = {
+                        "GITHUB_REPOSITORY": "TenchiMisaki/romarr-fork-sync",
+                        "GITHUB_EVENT_NAME": event,
+                        "ROMARR_FORK_TOKEN": "synthetic-test-token",
+                        "SYNC_ENABLED": enabled,
+                        "SYNC_DRY_RUN": "false",
+                    }
+                    with mock.patch.dict(os.environ, env):
+                        with mock.patch("sync.get_repository", side_effect=[
+                            {"full_name": "BlizzHacker/romarr"},
+                            {"full_name": "TenchiMisaki/romarr"},
+                        ]):
+                            with mock.patch("sync.get_head",
+                                            side_effect=[A, B, A, B]) as heads:
+                                with mock.patch("sync.api", return_value=comparison(
+                                        "diverged", 2, 18, A, "c" * 40)) as req:
+                                    output = io.StringIO()
+                                    with redirect_stdout(output):
+                                        self.assertIsNone(main())
+                                    self.assertEqual(heads.call_count, 4)
+                                    self.assertEqual(req.call_count, 1)
+                                    self.assertEqual(req.call_args.args[0], "GET")
+                                    self.assertIn("::warning::", output.getvalue())
+                                    self.assertIn("NOT synchronized", output.getvalue())
+                                    self.assertIn("ahead 2, behind 18", output.getvalue())
+
+    def test_changed_diverged_ref_fails_closed_without_write(self):
+        import os
+        from unittest import mock
+        from sync import main
+
+        env = {
+            "GITHUB_REPOSITORY": "TenchiMisaki/romarr-fork-sync",
+            "GITHUB_EVENT_NAME": "schedule",
+            "ROMARR_FORK_TOKEN": "synthetic-test-token",
+            "SYNC_ENABLED": "true",
+            "SYNC_DRY_RUN": "false",
+        }
+        with mock.patch.dict(os.environ, env):
+            with mock.patch("sync.get_repository", side_effect=[
+                {"full_name": "BlizzHacker/romarr"},
+                {"full_name": "TenchiMisaki/romarr"},
+            ]):
+                with mock.patch("sync.get_head", side_effect=[A, B, A, "d" * 40]):
+                    with mock.patch("sync.api",
+                                    return_value=comparison("diverged", 2, 18, A,
+                                                            "c" * 40)) as req:
+                        with self.assertRaisesRegex(SyncBlocked,
+                                                    "diverged refs changed"):
+                            main()
+                        self.assertEqual(req.call_count, 1)
+                        self.assertEqual(req.call_args.args[0], "GET")
+
+    def test_invalid_divergence_does_not_hide_comparison_failure(self):
+        with self.assertRaises(SyncBlocked):
+            classify(A, B, comparison("diverged", 2, 18, "d" * 40,
+                                      "c" * 40))
 
 
 if __name__ == "__main__":
