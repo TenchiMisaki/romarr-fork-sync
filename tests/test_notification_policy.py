@@ -1,6 +1,7 @@
 """Pure divergence/failure notification decisions; no actual alert delivery."""
 import unittest
-from scripts.notification_policy import NotificationBlocked, decide, receipt_transition
+from scripts.notification_policy import (NotificationBlocked, build_notification,
+                                         decide, receipt_transition)
 
 A = "a" * 40
 B = "b" * 40
@@ -172,6 +173,75 @@ class NotificationReceiptTests(unittest.TestCase):
         previous = delivered(ev)
         previous["alert_epoch"] = True
         self.assertEqual(decide(ev, previous, 200)["action"], "ALERT")
+
+
+
+class NotificationMessageTests(unittest.TestCase):
+    """Pure, sanitized event-to-message staging; no transport or receipts."""
+
+    def test_divergence_message_is_actionable_and_source_pinned(self):
+        ev = event("DIVERGED")
+        rendered = build_notification(ev, None, 200)
+        self.assertEqual(rendered["action"], "ALERT")
+        self.assertEqual(rendered["fingerprint"], decide(ev, None, 200)["fingerprint"])
+        self.assertEqual(rendered["subject"], "ROMarr fork sync blocked: DIVERGED")
+        self.assertIn("Fork SHA: " + A, rendered["body"])
+        self.assertIn("Upstream SHA: " + B, rendered["body"])
+        self.assertIn("do not force-push or auto-merge", rendered["body"])
+        self.assertIn("neither delivery nor a ref update", rendered["body"])
+
+    def test_verified_repeat_is_suppressed_without_message(self):
+        ev = event("DIVERGED")
+        self.assertIsNone(build_notification(ev, delivered(ev, 100), 200))
+
+    def test_failed_delivery_must_retry_with_same_actionable_message(self):
+        ev = event("DIVERGED")
+        prior = delivered(ev, 100)
+        prior["alert_delivered"] = False
+        self.assertEqual(build_notification(ev, prior, 200)["action"], "ALERT")
+
+    def test_changed_source_sha_generates_new_alert(self):
+        old = event("DIVERGED")
+        new = event("DIVERGED", upstream=C)
+        rendered = build_notification(new, delivered(old, 100), 200)
+        self.assertEqual(rendered["action"], "ALERT")
+        self.assertIn("Upstream SHA: " + C, rendered["body"])
+
+    def test_recovery_from_divergence_is_labeled_without_write_claim(self):
+        previous = delivered(event("DIVERGED"), 100)
+        rendered = build_notification(event("AHEAD_NOOP"), previous, 200)
+        self.assertEqual(rendered["action"], "RECOVERY")
+        self.assertIn("recovery: AHEAD_NOOP", rendered["subject"])
+        self.assertIn("publication-security gate", rendered["body"])
+        self.assertNotIn("publisher approved", rendered["body"])
+
+    def test_normal_ahead_only_does_not_generate_notice(self):
+        self.assertIsNone(build_notification(event("AHEAD_NOOP"), None, 200))
+
+    def test_invalid_or_unavailable_exact_sha_blocks_formatting(self):
+        for missing in (None, "unknown", "a" * 39):
+            with self.subTest(missing=missing), self.assertRaises(NotificationBlocked):
+                build_notification(event("DIVERGED", fork=missing), None, 200)
+
+    def test_extra_private_details_cannot_leak_into_outbound_message(self):
+        ev = event("SECURITY_BLOCKED")
+        ev["token"] = "SYNTHETIC-PRIVATE-DO-NOT-ECHO"
+        ev["diagnostic"] = "Private operations paths and machine names"
+        rendered = build_notification(ev, None, 200)
+        self.assertEqual(rendered["action"], "ALERT")
+        self.assertNotIn("SYNTHETIC-PRIVATE", rendered["body"])
+        self.assertNotIn("machine names", rendered["body"])
+        self.assertNotIn("diagnostic", rendered["body"])
+        self.assertIn("SECURITY_BLOCKED", rendered["subject"])
+
+    def test_legacy_merge_outcome_never_creates_live_recovery_notice(self):
+        old = delivered(event("DIVERGED"), 100)
+        with self.assertRaisesRegex(NotificationBlocked, "Unsupported live"):
+            build_notification(event("MERGE_VERIFIED"), old, 200)
+
+    def test_unrecognized_outcome_rejected_instead_of_interpolated(self):
+        with self.assertRaises(NotificationBlocked):
+            build_notification(event("DIVERGED\\nInjected"), None, 200)
 
 
 
