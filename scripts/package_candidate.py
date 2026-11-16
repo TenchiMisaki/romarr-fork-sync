@@ -18,6 +18,35 @@ def git(directory, *args):
     return result.stdout.strip()
 
 
+
+def reject_archive_transformations(source, candidate_sha):
+    """Reject attributes that can make git archive differ from the pinned Git tree."""
+    entries = subprocess.run(
+        ["git", "ls-tree", "-r", "-t", "--name-only", "-z", candidate_sha],
+        cwd=source, capture_output=True, check=True, timeout=60,
+    ).stdout
+    if not entries or not entries.endswith(b"\0"):
+        raise ValueError("Git tree path inventory missing or malformed")
+    paths = entries.split(b"\0")[:-1]
+    result = subprocess.run(
+        ["git", "check-attr", "--source=" + candidate_sha, "--stdin", "-z",
+         "export-ignore", "export-subst"],
+        cwd=source, input=entries, capture_output=True, check=True, timeout=60,
+    ).stdout
+    fields = result.split(b"\0")
+    if not result.endswith(b"\0") or len(fields) - 1 != len(paths) * 6:
+        raise ValueError("Git export attribute inventory incomplete")
+    expected = (b"export-ignore", b"export-subst")
+    for index, path in enumerate(paths):
+        for offset, attribute in enumerate(expected):
+            start = index * 6 + offset * 3
+            if fields[start] != path or fields[start + 1] != attribute:
+                raise ValueError("Git export attribute identity mismatch")
+            if fields[start + 2] not in (b"unspecified", b"unset"):
+                raise ValueError("Git archive would transform the pinned tree")
+
+
+
 def package(source, manifest, bundle, receipt):
     source, manifest = Path(source).resolve(), Path(manifest)
     bundle, receipt = Path(bundle).resolve(), Path(receipt).resolve()
@@ -44,6 +73,8 @@ def package(source, manifest, bundle, receipt):
         info["candidate_sha"], info["fork_sha"], info["upstream_sha"]
     ]:
         raise ValueError("Merge parents differ from independently pinned candidate")
+    # Refuse Git archive attribute transformations before hashing or receipt creation.
+    reject_archive_transformations(source, info["candidate_sha"])
     # Git archive includes only tracked content from the exact validated commit.
     subprocess.run(["git", "archive", "--format=tar", "--output", str(bundle),
                     info["candidate_sha"]], cwd=source, check=True, timeout=90)
