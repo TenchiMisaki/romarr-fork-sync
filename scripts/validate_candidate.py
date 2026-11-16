@@ -28,6 +28,15 @@ class CandidateBlocked(RuntimeError):
 
 def run(*args, cwd=None, timeout=180, allow_failure=False):
     env = os.environ.copy()
+    # cwd does not override Git's inherited index/object-store/repository paths.
+    # Only disposable-workspace Git invocations are permitted here.
+    for key in (
+        "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_NAMESPACE", "GIT_CEILING_DIRECTORIES",
+        "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE",
+    ):
+        env.pop(key, None)
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["GIT_NO_REPLACE_OBJECTS"] = "1"
