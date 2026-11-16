@@ -70,7 +70,36 @@ def main():
         findings = json.loads(args.report.read_text(encoding="utf-8")) if args.report.exists() else None
         count = verify(inventory, findings, args.scanner_exit)
     except (OSError, ValueError, json.JSONDecodeError) as error:
-        print("BLOCKED: historical scanner coverage/adjudication: " + type(error).__name__)
+        print("BLOCKED: historical scanner coverage/adjudication: " + type(error).__name__
+              + ": " + str(error))
+        # Diagnostics contain only aggregate rule identifiers and counts.
+        # Never expose raw matching content, file names, paths or credentials.
+        if isinstance(locals().get("inventory"), dict) and isinstance(locals().get("findings"), list):
+            from collections import Counter
+            expected = {
+                "/source/" + row.get("file", row.get("oid", "") + ".txt"):
+                row.get("line")
+                for row in inventory.get("blobs", [])
+                if isinstance(row, dict) and isinstance(row.get("oid"), str)
+            }
+            counters = Counter(
+                str(item.get("RuleID", "invalid"))[:80]
+                for item in findings if isinstance(item, dict)
+            )
+            canaries = sum(
+                isinstance(item, dict) and item.get("RuleID") == "github-pat"
+                and item.get("File") in expected
+                and item.get("StartLine") == expected.get(item.get("File"))
+                for item in findings
+            )
+            matching_paths = sum(
+                isinstance(item, dict) and item.get("File") in expected
+                for item in findings
+            )
+            print("SANITIZED SCANNER SUMMARY: expected_aliases=%d findings=%d "
+                  "matching_paths=%d exact_canaries=%d rule_counts=%s" % (
+                      len(expected), len(findings), matching_paths, canaries,
+                      sorted(counters.items())))
         sys.exit(2)
     print("PASS: trusted scanner inspected all %d outgoing Git blobs; no unapproved findings" % count)
 
