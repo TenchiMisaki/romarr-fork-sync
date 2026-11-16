@@ -1,0 +1,148 @@
+# Fork-main sync v2: staged implementation
+
+Status: **staged only**. This branch and PR must not change the installed
+`romarr-sync.yml` scheduler or fork `main` until the full acceptance gates pass.
+
+## Target behavior
+
+- Identical: success/no-op.
+- Fork behind only with verified ancestry: existing non-force fast-forward.
+- Fork ahead only with verified ancestry: success/no-op, preserving fork commits.
+- Diverged: construct a merge in an isolated unprivileged Git checkout, without
+  passing a write credential to the job that executes merged ROMarr source.
+- Failed checks, unexpected paths, ambiguous ancestry, moving tips, or conflict:
+  block the dependent write; preserve existing refs and report the reason.
+
+## Security and release gates not yet implemented or accepted
+
+1. Fetch pinned public refs and create a two-parent merge candidate without push.
+2. Locally scan complete outgoing commits and working tree using a version/digest
+   pinned secret scanner; independently review paths, privacy and provenance.
+3. Run exact-source native tests, Docker/image checks and Windows/native EXE
+   checks on the *candidate*, not separate upstream/fork heads.
+4. Collect and independently verify full test results and candidate identity.
+5. Recheck upstream and fork refs, expected merge parents/tree and permissions
+   in a privileged promotion job. Never execute candidate code with the write
+   token. Use an ordinary non-force update and verify both parent histories.
+6. Make schedule no-op on unchanged upstream SHA / accepted ancestor state;
+   deduplicate failed source pairs to avoid repeated failure alerts.
+7. Add negative-path acceptance tests: conflict, fake/changed SHA, leaked secret,
+   missing scanner, stale test evidence, unavailable/changed refs and push rejection.
+8. Obtain and publish separately reviewed changes to the protected Homelab
+   GitHub procedure before extending standing unattended merge authorization.
+
+## Current scope and verified staging evidence
+
+- Private draft PR #1 only. No installed scheduler, ROMarr fork `main`,
+  container, deployment, or public repository changes.
+- The full [validation run 43788781624](https://github.com/TenchiMisaki/romarr-fork-sync/actions/runs/43788781624)
+  **PASS** at private controller SHA `b3fb6be` with isolated non-force merge,
+  pinned Gitleaks working-tree/history checks, Python suite, exact-source
+  private artifact transfer, Alpine and browser Docker build/health/auth smoke,
+  Windows launcher and .NET server-address checks, self-contained desktop
+  package, and real native Windows EXE smoke proof.
+- The [earlier full Python run 43787962862](https://github.com/TenchiMisaki/romarr-fork-sync/actions/runs/43787962862)
+  recorded **4,132 passed, 23 skipped, 1 deselected**, with scanner and Git
+  history checks passed, for fork `74755b3` plus upstream `8ca782f`.
+- Gitleaks initially found two synthetic public RFC TOTP fixture tokens
+  in `tests/test_totp.py` lines 23/50; the exact known public blob
+  `8c6724d5ed3be5e3687a22cbc6aca533d435b96e` is identical on both
+  reviewed source tips. The staging adjudicator accepts those two specific
+  rule/path/line/blob findings only, blocking any others. An actual public
+  write remains subject to independent review and approval of the exception.
+- Authenticated GitHub REST and Git transport advertised disagreeing upstream
+  `main` refs (`8ca782f` versus `b142c40` at the initial accepted
+  staging run). The runner fetches the exact REST-pinned commit to test source,
+  verifies its object and accepted upstream baseline, and records disagreement.
+  **No merge promotion is permitted while the discrepancy persists.**
+- Latest direct upstream REST observation advanced to `740afe2`, while
+  personal fork `main` remained `74755b3`. Do not reuse earlier
+  cross-platform acceptance for this new upstream SHA.
+- One intermediate Python test run failed in a shared-`time.sleep`
+  monkeypatch test. The test passed elsewhere on the exact merged tree.
+  Current staging runs it in a separate Python process and executes all other
+  tests afterward; inspect latest execution receipts for a conclusive result.
+- The privately staged `scripts/promotion_gate.py` is **pure and write-free**:
+  it rejects stale or independently inconsistent heads, changed merge parents
+  or trees, incomplete source/test/scanner/review evidence, missing explicit
+  accepted policy, missing specific authorization and unsafe credential
+  boundaries. The associated negative-path tests were added at
+  `581ac82cf48536e941427ef1d95f12d411552abe`.
+  **Latest-head execution result: NOT VERIFIED at the time of this note.**
+  Inputs are untrusted claims; independently verified live data and
+  evidence binding are still needed in an eventual privileged publisher.
+- Notification policy now includes an explicit delivery-receipt state transition.
+  [Run 43790805601](https://github.com/TenchiMisaki/romarr-fork-sync/actions/runs/43790805601)
+  verified **90/90 pure policy tests PASS** at controller
+  `cf9043ee0f665bdb0faa1fcc792d0447d0c7d456`. Tested negative
+  paths include failed send, missing receipt, changed refs, expired/rolled-back
+  clock, failed recovery delivery, stale decisions and invalid timestamp types.
+  This is **not** an installed notification scheduler; external delivery receipts,
+  secure durable state/locking and atomic persistence remain **NOT TESTED**.
+- GitHub fork-main fast-forward-only scheduler remains the only installed
+  path, with its original scope and existing failure behavior. The staging
+  PR does not enable a replacement unattended scheduler.
+
+## 2026-11-15/16 completion-phase engineering checkpoint
+
+**Latest staging implementation SHA:** `e617c5c26dcd82cdc454cd4b4ac12e3425669a19`
+([validation run 43793931831](https://github.com/TenchiMisaki/romarr-fork-sync/actions/runs/43793931831)).
+At last verification, the **policy job PASS: 115/115**; the exact-candidate
+Python/platform jobs were still executing. Do not promote a pending run.
+
+- `scripts/verified_git_bundle.py` preserves the **actual candidate commit**,
+  its exact Git tree and both parents as an internal private artifact and
+  verifies it without checking out candidate code or supplying a write token.
+  [Run 43792723104](https://github.com/TenchiMisaki/romarr-fork-sync/actions/runs/43792723104)
+  **PASS** for all five staging jobs, including the read-only object-transfer
+  preflight, at controller `8aecebc`.
+- `scripts/publisher_transaction.py` models the documented GraphQL
+  `updateRefs` atomic compare-and-swap using exact `beforeOid`,
+  `afterOid`, `refs/heads/main`, and `force=false`. Its pure tests
+  block stale tips, unverified object import, wrong parent/tree, missing
+  policy approval, altered protection, incomplete validation and failed
+  independent readback. **The code does not issue GitHub writes or import
+  commits to the public destination.** Inputs are claims until a separate
+  trusted evidence collector independently attests them.
+- The existing `scripts/sync.py` is patched **on this draft branch only**
+  to treat verified AHEAD ONLY as a successful preserve-and-no-write outcome.
+  Invalid ancestry/ambiguous states still block; DIVERGED remains blocked
+  until the separately approved publisher is installed.
+- **Confirmed release blocker:** GitHub REST branch metadata identifies
+  the public fork's `main` as protected, but the connected integration's
+  branch-protection API returns HTTP 403. Specific required checks/permissions
+  cannot be independently certified in this access context. Do not disable,
+  bypass or assume compliance.
+- **Confirmed source-integrity restriction:** GitHub Git-transport and
+  authenticated REST advertised different official `main` SHAs during prior
+  live runs. The REST-pinned candidate may be tested read-only, but the
+  current publisher gate specifically rejects unresolved transport
+  disagreement. A future accepted reconciliation requires its own security
+  review, regression tests and owner-approved policy.
+- **No trusted publisher exists yet.** The default-branch code, separate
+  credential scope, isolated Actions environment, readback/error handling,
+  exact run-bound attestation, validated public payload/privacy review and
+  required protected documentation amendment are not installed/accepted.
+  **A green five-job staging run does not make these checks PASS.**
+
+## Remaining acceptance gates — no automatic promotion
+
+1. Confirm exact current-head CI results, actual review findings and source
+   provenance; no inferred PASS from old commits.
+2. Complete independent outgoing-source privacy/provenance and authorized
+   fixture-exception review, including negative scanner cases.
+3. Implement independently verified source/test/artifact receipts and secure,
+   credential-separated expected-head publication. Do not execute candidate
+   source with publisher credentials or treat policy-test booleans as proof.
+4. Prove changed-tip, race, missing test, false PASS, corrupted artifact,
+   permission, 409/422/conflict, duplicate run and readback failure cases.
+5. Resolve Git-vs-REST ref identity for a publishable candidate.
+6. Add scheduled idempotency and deduplication of previously rejected source
+   pairs without obscuring real new issues or disabling notifications.
+7. Obtain a separately approved effective policy amendment and verify
+   approved staging promotion/dry-run before any unattended merge action.
+
+## Rollback
+
+Close this PR or revert its commits. The installed controller remains
+`scripts/sync.py` and `.github/workflows/romarr-sync.yml` at existing main.

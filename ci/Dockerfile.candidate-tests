@@ -1,0 +1,14 @@
+# Trusted controller-owned test image: build from an EMPTY context, not ROMarr source.
+# Source code is supplied later as a read-only mount to a credential-free container.
+FROM node:24-bookworm-slim AS node-runtime
+FROM python:3.13.18-bookworm
+COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libarchive-tools p7zip-full unar && \
+    rm -rf /var/lib/apt/lists/*
+RUN python -m pip install --no-cache-dir \
+    pytest "mcp==1.30.0" \
+    "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/b0c7885c057730c42608c5570359166128bbe3eb.tar.gz"
+COPY pytest_git_shape_adapter.py /opt/romarr-ci/pytest_git_shape_adapter.py
+ENV PYTHONPATH=/opt/romarr-ci:/source PYTHONDONTWRITEBYTECODE=1 PYTEST_ADDOPTS="-p pytest_git_shape_adapter -p no:cacheprovider"
+WORKDIR /source

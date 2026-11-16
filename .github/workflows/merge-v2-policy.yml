@@ -1,0 +1,642 @@
+name: ROMarr fork sync v2 policy and review-ready full acceptance
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
+    paths:
+      - scripts/sync.py
+      - tests/test_sync.py
+      - scripts/merge_policy.py
+      - scripts/validate_candidate.py
+      - tests/test_validate_candidate.py
+      - tests/test_merge_policy.py
+      - scripts/source_integrity.py
+      - tests/test_source_integrity.py
+      - scripts/adjudicate_scan.py
+      - tests/test_adjudicate_scan.py
+      - scripts/package_candidate.py
+      - scripts/materialize_history_blobs.py
+      - scripts/materialize_history_paths.py
+      - scripts/verify_history_scan.py
+      - ci/Dockerfile.candidate-tests
+      - ci/gitleaks-trusted.toml
+      - ci/pytest_git_shape_adapter.py
+      - tests/test_package_export_attrs.py
+      - scripts/verify_candidate_artifact.py
+      - tests/test_candidate_artifact.py
+      - scripts/promotion_gate.py
+      - tests/test_promotion_gate.py
+      - scripts/notification_policy.py
+      - tests/test_notification_policy.py
+      - scripts/verified_git_bundle.py
+      - tests/test_verified_git_bundle.py
+      - scripts/publisher_transaction.py
+      - tests/test_publisher_transaction.py
+      - scripts/acceptance_receipts.py
+      - tests/test_acceptance_receipts.py
+      - scripts/read_acceptance_receipt.py
+      - tests/test_read_acceptance_receipt.py
+      - scripts/branch_rules_readback.py
+      - tests/test_branch_rules_readback.py
+      - tests/test_workflow_security_boundary.py
+      - tests/test_scanner_security.py
+      - tests/test_history_blob_export.py
+      - tests/test_history_path_aliases.py
+      - tests/test_verify_history_scan.py
+      - .github/workflows/merge-v2-policy.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # Draft PR updates cannot cancel an independent review-ready full acceptance.
+  # A newer review-ready commit still cancels obsolete acceptance for its PR.
+  group: romarr-sync-v2-${{ github.event.pull_request.number || github.ref }}-${{ github.event.pull_request.draft == true && 'draft' || 'acceptance' }}
+  cancel-in-progress: true
+
+jobs:
+  policy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify repository token can read this private repository
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = "TenchiMisaki/romarr-fork-sync"
+          status="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+            --connect-timeout 10 --max-time 30 \
+            --header "Authorization: Bearer $GH_TOKEN" \
+            --header 'Accept: application/vnd.github+json' \
+            'https://api.github.com/repos/TenchiMisaki/romarr-fork-sync')"
+          echo "Private-repository API read: HTTP $status"
+          if [[ "$status" != '200' ]]; then
+            echo 'BLOCKED: checkout token cannot read the private repository; source tests NOT TESTED'
+            exit 1
+          fi
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Validate v2 classification without network or writes
+        run: python3 -m unittest discover -s tests -p 'test_*.py' -v
+      - name: Report validation scope without mistaking skipped jobs for acceptance
+        env:
+          PR_DRAFT: ${{ github.event.pull_request.draft }}
+          EVENT_NAME: ${{ github.event_name }}
+        shell: bash
+        run: |
+          if [[ "$EVENT_NAME" == "pull_request" && "$PR_DRAFT" == "true" ]]; then
+            echo 'PASS: focused controller policy tests; full platform acceptance: NOT TESTED (draft PR)'
+          else
+            echo 'PASS: focused controller policy tests; full acceptance jobs must pass independently'
+          fi
+
+  candidate:
+    # Draft updates run fast controller policy tests only. A review-ready PR
+    # runs the complete candidate, Docker, Windows and transfer acceptance.
+    # An older-head full pass never validates a newer draft head.
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.pull_request.draft == false }}
+    outputs:
+      candidate_sha: ${{ steps.pin.outputs.candidate_sha }}
+      candidate_tree_sha: ${{ steps.pin.outputs.candidate_tree_sha }}
+      fork_sha: ${{ steps.pin.outputs.fork_sha }}
+      upstream_sha: ${{ steps.pin.outputs.upstream_sha }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Prepare isolated current upstream/fork merge (read-only API token)
+        env:
+          ROMARR_READ_TOKEN: ${{ github.token }}
+        run: >-
+          python3 scripts/validate_candidate.py
+          --workspace "$RUNNER_TEMP/romarr-v2-candidate"
+          --manifest "$RUNNER_TEMP/romarr-v2-manifest.json"
+      - name: Pin prepared candidate identity before untrusted source execution
+        id: pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, re
+          with open(os.environ["RUNNER_TEMP"] + "/romarr-v2-manifest.json", encoding="utf-8") as stream:
+              manifest = json.load(stream)
+          if manifest.get("disposition") != "merge-candidate":
+              raise SystemExit("BLOCKED: staging requires exact two-parent merge candidate")
+          if manifest.get("remote_write") is not False or manifest.get("promotion_authorized") is not False:
+              raise SystemExit("BLOCKED: prepared source claims publication authority")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              for key in ("candidate_sha", "candidate_tree_sha", "fork_sha", "upstream_sha"):
+                  sha = manifest.get(key)
+                  if not isinstance(sha, str) or not re.fullmatch("[0-9a-f]{40}", sha):
+                      raise SystemExit("BLOCKED: invalid pinned source identity: " + key)
+                  out.write(key + "=" + sha + "\n")
+          PY
+      - name: Bind trusted scanner rules and reject candidate-controlled suppressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = 'TenchiMisaki/romarr-fork-sync'
+          SOURCE="$RUNNER_TEMP/romarr-v2-candidate"
+          test -d "$SOURCE"
+          test -f "$GITHUB_WORKSPACE/ci/gitleaks-trusted.toml"
+          # Source-controlled ignore files can hide findings before trusted adjudication.
+          if find "$SOURCE" -name '.gitleaksignore' -print -quit | grep -q .; then
+            echo 'BLOCKED: candidate contains a Gitleaks ignore file'
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/romarr-v2-scanner-trusted"
+          cp "$GITHUB_WORKSPACE/ci/gitleaks-trusted.toml" "$RUNNER_TEMP/romarr-v2-scanner-trusted/config.toml"
+          : > "$RUNNER_TEMP/romarr-v2-scanner-trusted/.gitleaksignore"
+          chmod 0444 "$RUNNER_TEMP/romarr-v2-scanner-trusted/config.toml" "$RUNNER_TEMP/romarr-v2-scanner-trusted/.gitleaksignore"
+      - name: Prove pinned trusted scanner catches a deleted, diff-suppressed synthetic token
+        shell: bash
+        run: |
+          set -euo pipefail
+          TEST_DIR="$(mktemp -d "$RUNNER_TEMP/romarr-v2-canary-XXXXXXXX")"
+          trap 'rm -rf -- "$TEST_DIR"' EXIT
+          REPO="$TEST_DIR/repo"
+          mkdir -p "$REPO" "$TEST_DIR/report"
+          git -C "$REPO" init -q
+          git -C "$REPO" config user.name 'Isolated Scanner Test'
+          git -C "$REPO" config user.email 'scanner-test@example.invalid'
+          printf 'baseline\n' > "$REPO/base.txt"
+          git -C "$REPO" add .
+          git -C "$REPO" commit -qm 'base'
+          BASE="$(git -C "$REPO" rev-parse HEAD)"
+          printf '*.txt -diff\n*.pdf -diff\n' > "$REPO/.gitattributes"
+          # Credential-shaped but nonfunctional, synthetic canary; never log it.
+          printf 'token = "ghp_%s"\n' 'wA9mK2pLxN4vRtQzY6bC8dEfGhJlM0oPq1rS' > "$REPO/history.txt"
+          git -C "$REPO" add .
+          git -C "$REPO" commit -qm 'add synthetic history canary'
+          git -C "$REPO" rm -q history.txt
+          git -C "$REPO" commit -qm 'delete canary before tip'
+          HEAD_SHA="$(git -C "$REPO" rev-parse HEAD)"
+          python3 scripts/materialize_history_blobs.py \
+            --source "$REPO" --base "$BASE" --head "$HEAD_SHA" \
+            --dest "$TEST_DIR/blobs" --manifest "$TEST_DIR/report/inventory.json"
+          set +e
+          docker run --rm --network none --read-only \
+            -v "$TEST_DIR/blobs:/source:ro" \
+            -v "$TEST_DIR/report:/report" \
+            -v "$RUNNER_TEMP/romarr-v2-scanner-trusted:/trusted:ro" \
+            ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:b109bc5f8f76a38196a3e413704fc5b9e3c32360bce4e4b603bd6f45b3721dbb \
+            dir --redact --config /trusted/config.toml --gitleaks-ignore-path /trusted \
+            --ignore-gitleaks-allow --report-format json --report-path /report/canary.json /source \
+            > "$TEST_DIR/report/scanner.log" 2>&1
+          SCAN_EXIT="$?"
+          set -e
+          if [[ "$SCAN_EXIT" != '1' ]]; then
+            echo 'BLOCKED: trusted scanner did not report the synthetic history secret'
+            exit 2
+          fi
+          python3 - "$TEST_DIR/report/canary.json" <<'PY'
+          import json, pathlib, sys
+          findings = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))
+          if not isinstance(findings, list) or not any(
+              isinstance(item, dict) and item.get('RuleID') == 'github-pat'
+              for item in findings
+          ):
+              raise SystemExit('BLOCKED: missing expected github-pat canary detection')
+          print('PASS: actual pinned scanner rejects deleted, diff-hidden synthetic history token')
+          PY
+          # Test the known MIME-skip boundary with a PDF-signature blob added
+          # and removed AFTER the previous baseline. This probe must fail closed.
+          PDF_BASE="$(git -C "$REPO" rev-parse HEAD)"
+          printf '%%PDF-1.7\ntoken = "ghp_%s"\n' 'wA9mK2pLxN4vRtQzY6bC8dEfGhJlM0oPq1rS' > "$REPO/opaque.pdf"
+          git -C "$REPO" add opaque.pdf
+          git -C "$REPO" commit -qm 'add synthetic opaque history blob'
+          git -C "$REPO" rm -q opaque.pdf
+          git -C "$REPO" commit -qm 'delete opaque blob before tip'
+          PDF_HEAD="$(git -C "$REPO" rev-parse HEAD)"
+          python3 scripts/materialize_history_blobs.py \
+            --source "$REPO" --base "$PDF_BASE" --head "$PDF_HEAD" \
+            --dest "$TEST_DIR/pdf-blobs" --manifest "$TEST_DIR/report/pdf-inventory.json"
+          set +e
+          docker run --rm --network none --read-only \
+            -v "$TEST_DIR/pdf-blobs:/source:ro" \
+            -v "$TEST_DIR/report:/report" \
+            -v "$RUNNER_TEMP/romarr-v2-scanner-trusted:/trusted:ro" \
+            ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:b109bc5f8f76a38196a3e413704fc5b9e3c32360bce4e4b603bd6f45b3721dbb \
+            dir --redact --config /trusted/config.toml --gitleaks-ignore-path /trusted \
+            --ignore-gitleaks-allow --report-format json --report-path /report/pdf.json /source \
+            > "$TEST_DIR/report/pdf-scanner.log" 2>&1
+          PDF_SCAN_EXIT="$?"
+          set -e
+          set +e
+          python3 scripts/verify_history_scan.py \
+            --inventory "$TEST_DIR/report/pdf-inventory.json" \
+            --report "$TEST_DIR/report/pdf.json" --scanner-exit "$PDF_SCAN_EXIT" \
+            > "$TEST_DIR/report/pdf-verification.log" 2>&1
+          PDF_VERIFY_EXIT="$?"
+          set -e
+          if [[ "$PDF_VERIFY_EXIT" != '2' ]]; then
+            echo 'BLOCKED: opaque historical blob failed to trigger scanner-coverage rejection'
+            exit 2
+          fi
+          echo 'PASS: PDF-signature history blob is rejected when MIME detection skips scanning'
+          # A path-restricted Terraform rule must detect a short synthetic
+          # password introduced and deleted in .tf history. The raw OID.txt
+          # scan alone cannot supply the filename-based rule predicate.
+          TF_BASE="$(git -C "$REPO" rev-parse HEAD)"
+          printf 'password = "n7q2v9x4"\n' > "$REPO/main.tf"
+          git -C "$REPO" add main.tf
+          git -C "$REPO" commit -qm 'synthetic path-dependent rule canary'
+          git -C "$REPO" rm -q main.tf
+          git -C "$REPO" commit -qm 'delete Terraform canary'
+          TF_HEAD="$(git -C "$REPO" rev-parse HEAD)"
+          python3 scripts/materialize_history_blobs.py \
+            --source "$REPO" --base "$TF_BASE" --head "$TF_HEAD" \
+            --dest "$TEST_DIR/tf-raw" --manifest "$TEST_DIR/report/tf-raw.json"
+          python3 scripts/materialize_history_paths.py \
+            --source "$REPO" --base "$TF_BASE" --head "$TF_HEAD" \
+            --raw-dir "$TEST_DIR/tf-raw" --raw-manifest "$TEST_DIR/report/tf-raw.json" \
+            --dest "$TEST_DIR/tf-paths" --manifest "$TEST_DIR/report/tf-paths.json"
+          set +e
+          docker run --rm --network none --read-only \
+            -v "$TEST_DIR/tf-paths:/source:ro" \
+            -v "$TEST_DIR/report:/report" \
+            -v "$RUNNER_TEMP/romarr-v2-scanner-trusted:/trusted:ro" \
+            ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:b109bc5f8f76a38196a3e413704fc5b9e3c32360bce4e4b603bd6f45b3721dbb \
+            dir --redact --config /trusted/config.toml --gitleaks-ignore-path /trusted \
+            --ignore-gitleaks-allow --report-format json --report-path /report/tf-findings.json /source \
+            > "$TEST_DIR/report/tf-scan.log" 2>&1
+          TF_SCAN_EXIT="$?"
+          set -e
+          if [[ "$TF_SCAN_EXIT" != '1' ]]; then
+            echo 'BLOCKED: historical Terraform path-dependent rule was not detected'
+            exit 2
+          fi
+          python3 - "$TEST_DIR/report/tf-findings.json" <<'PY'
+          import json, pathlib, sys
+          findings = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+          if not isinstance(findings, list) or not any(
+              isinstance(item, dict) and item.get("RuleID") == "hashicorp-tf-password"
+              and str(item.get("File", "")).endswith("/main.tf")
+              for item in findings
+          ):
+              raise SystemExit("BLOCKED: missing historical Terraform password finding")
+          print("PASS: historical Terraform extension-based rule detected synthetic password")
+          PY
+          set +e
+          python3 scripts/verify_history_scan.py \
+            --inventory "$TEST_DIR/report/tf-paths.json" \
+            --report "$TEST_DIR/report/tf-findings.json" --scanner-exit "$TF_SCAN_EXIT" \
+            > "$TEST_DIR/report/tf-verification.log" 2>&1
+          TF_VERIFY_EXIT="$?"
+          set -e
+          if [[ "$TF_VERIFY_EXIT" != '2' ]]; then
+            echo 'BLOCKED: real historical Terraform finding was not rejected'
+            exit 2
+          fi
+          echo 'PASS: trusted path-aware gate rejected deleted historical Terraform password'
+      - name: Scan candidate tree and classify exact known public test vectors
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/romarr-v2-scanner-private"
+          trap 'rm -rf -- "$RUNNER_TEMP/romarr-v2-scanner-private"' EXIT
+          set +e
+          docker run --rm --network none --read-only \
+            -v "$RUNNER_TEMP/romarr-v2-candidate:/source:ro" \
+            -v "$RUNNER_TEMP/romarr-v2-scanner-private:/report" \
+            -v "$RUNNER_TEMP/romarr-v2-scanner-trusted:/trusted:ro" \
+            ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:b109bc5f8f76a38196a3e413704fc5b9e3c32360bce4e4b603bd6f45b3721dbb \
+            dir --redact --config /trusted/config.toml --gitleaks-ignore-path /trusted \
+            --ignore-gitleaks-allow --report-format json --report-path /report/findings.json /source
+          scan_exit="$?"
+          set -e
+          python3 scripts/adjudicate_scan.py \
+            --source "$RUNNER_TEMP/romarr-v2-candidate" \
+            --report "$RUNNER_TEMP/romarr-v2-scanner-private/findings.json" \
+            --scanner-exit "$scan_exit"
+      - name: Scan all newly reachable historical Git blobs including deleted files
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE_SHA="$(python3 -c 'import json,os;print(json.load(open(os.environ["RUNNER_TEMP"]+"/romarr-v2-manifest.json"))["merge_base_sha"])')"
+          CANDIDATE_SHA="${{ steps.pin.outputs.candidate_sha }}"
+          BLOBS="$RUNNER_TEMP/romarr-v2-history-blobs"
+          PRIVATE="$RUNNER_TEMP/romarr-v2-history-private"
+          mkdir -p "$PRIVATE"
+          PATH_BLOBS="$RUNNER_TEMP/romarr-v2-history-original-paths"
+          trap 'rm -rf -- "$BLOBS" "$PATH_BLOBS" "$PRIVATE"' EXIT
+          python3 scripts/materialize_history_blobs.py \
+            --source "$RUNNER_TEMP/romarr-v2-candidate" \
+            --base "$BASE_SHA" --head "$CANDIDATE_SHA" --dest "$BLOBS" \
+            --manifest "$PRIVATE/inventory.json"
+          # Analyze each raw Git blob outside its checkout. Git diff attributes,
+          # merge display modes, tip deletions and untrusted inline allow comments
+          # cannot hide any reachable new blob from this scan.
+          BLOB_COUNT="$(python3 -c 'import json,sys;print(len(json.load(open(sys.argv[1], encoding="utf-8"))["blobs"]))' "$PRIVATE/inventory.json")"
+          if [[ "$BLOB_COUNT" == '0' ]]; then
+            printf '[]\n' > "$PRIVATE/findings.json"
+            scan_exit=0
+          else
+            set +e
+            docker run --rm --network none --read-only \
+              -v "$BLOBS:/source:ro" \
+              -v "$PRIVATE:/report" \
+              -v "$RUNNER_TEMP/romarr-v2-scanner-trusted:/trusted:ro" \
+              ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:b109bc5f8f76a38196a3e413704fc5b9e3c32360bce4e4b603bd6f45b3721dbb \
+              dir --redact --config /trusted/config.toml --gitleaks-ignore-path /trusted \
+              --ignore-gitleaks-allow --report-format json --report-path /report/findings.json /source \
+              > "$PRIVATE/scan.log" 2>&1
+            scan_exit="$?"
+            set -e
+          fi
+          python3 scripts/verify_history_scan.py \
+            --inventory "$PRIVATE/inventory.json" \
+            --report "$PRIVATE/findings.json" --scanner-exit "$scan_exit"
+          # The raw OID scan cannot match extension/path-restricted Gitleaks
+          # rules. Scan every historic filename alias under its original
+          # relative path, independently requiring a canary per alias.
+          python3 scripts/materialize_history_paths.py \
+            --source "$RUNNER_TEMP/romarr-v2-candidate" \
+            --base "$BASE_SHA" --head "$CANDIDATE_SHA" \
+            --raw-dir "$BLOBS" --raw-manifest "$PRIVATE/inventory.json" \
+            --dest "$PATH_BLOBS" --manifest "$PRIVATE/paths.json"
+          ALIAS_COUNT="$(python3 -c 'import json,sys;print(len(json.load(open(sys.argv[1], encoding="utf-8"))["blobs"]))' "$PRIVATE/paths.json")"
+          if [[ "$ALIAS_COUNT" == '0' ]]; then
+            printf '[]\n' > "$PRIVATE/path-findings.json"
+            path_exit=0
+          else
+            set +e
+            docker run --rm --network none --read-only \
+              -v "$PATH_BLOBS:/source:ro" \
+              -v "$PRIVATE:/report" \
+              -v "$RUNNER_TEMP/romarr-v2-scanner-trusted:/trusted:ro" \
+              ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:b109bc5f8f76a38196a3e413704fc5b9e3c32360bce4e4b603bd6f45b3721dbb \
+              dir --redact --config /trusted/config.toml --gitleaks-ignore-path /trusted \
+              --ignore-gitleaks-allow --report-format json --report-path /report/path-findings.json /source \
+              > "$PRIVATE/path-scan.log" 2>&1
+            path_exit="$?"
+            set -e
+          fi
+          python3 scripts/verify_history_scan.py \
+            --inventory "$PRIVATE/paths.json" \
+            --report "$PRIVATE/path-findings.json" --scanner-exit "$path_exit"
+      - name: Run candidate Python tests without controller checkout or credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = 'TenchiMisaki/romarr-fork-sync'
+          test "$RUNNER_OS" = Linux
+          test -f "$GITHUB_WORKSPACE/ci/Dockerfile.candidate-tests"
+          test -d "$RUNNER_TEMP/romarr-v2-candidate"
+          mkdir -p "$RUNNER_TEMP/romarr-v2-trusted-image"
+          cp "$GITHUB_WORKSPACE/ci/Dockerfile.candidate-tests" "$RUNNER_TEMP/romarr-v2-trusted-image/Dockerfile"
+          cp "$GITHUB_WORKSPACE/ci/pytest_git_shape_adapter.py" "$RUNNER_TEMP/romarr-v2-trusted-image/pytest_git_shape_adapter.py"
+          docker build --progress=plain --tag romarr-v2-source-tests:staging "$RUNNER_TEMP/romarr-v2-trusted-image"
+          name="romarr-v2-source-tests"
+          trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+          docker run --detach --name "$name" --network bridge \
+            --cap-drop ALL --security-opt no-new-privileges \
+            --mount "type=bind,source=$RUNNER_TEMP/romarr-v2-candidate,target=/source,readonly" \
+            --workdir /source romarr-v2-source-tests:staging sleep infinity >/dev/null
+          # Install candidate-declared dependencies only INSIDE the container.
+          # This phase has network access but no private controller files or token.
+          docker exec "$name" python -m pip install --no-cache-dir -r /source/requirements.txt
+          docker network disconnect bridge "$name"
+          test "$(docker inspect --format '{{json .NetworkSettings.Networks}}' "$name")" = '{}'
+          echo 'PASS: test container has no network and no controller checkout/token mount'
+          docker exec "$name" python -m pytest -q \
+            tests/test_retained_collection.py::test_manually_stopped_torrent_after_resume_fails_without_polling
+          docker exec "$name" python -m pytest -q \
+            tests/test_update_check_status.py::test_in_flight_manual_check_returns_busy_without_second_request
+          docker exec "$name" python -m pytest tests/ -q \
+            --deselect=tests/test_retained_collection.py::test_manually_stopped_torrent_after_resume_fails_without_polling \
+            --deselect=tests/test_update_check_status.py::test_in_flight_manual_check_returns_busy_without_second_request
+          echo 'PASS: complete tested source isolated; no host source writes'
+      - name: Recheck exact tested tree and package read-only source
+        run: >-
+          python3 scripts/package_candidate.py
+          --source "$RUNNER_TEMP/romarr-v2-candidate"
+          --manifest "$RUNNER_TEMP/romarr-v2-manifest.json"
+          --bundle "$RUNNER_TEMP/romarr-v2-source.tar"
+          --receipt "$RUNNER_TEMP/romarr-v2-receipt.json"
+      - name: Package exact Git merge object without a write credential
+        run: >-
+          python3 scripts/verified_git_bundle.py package
+          --source "$RUNNER_TEMP/romarr-v2-candidate"
+          --receipt "$RUNNER_TEMP/romarr-v2-receipt.json"
+          --bundle "$RUNNER_TEMP/romarr-v2-candidate.bundle"
+      - name: Package trusted controller verifiers for checkout-free consumers
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/romarr-v2-trusted"
+          cp "$GITHUB_WORKSPACE/scripts/verify_candidate_artifact.py" "$RUNNER_TEMP/romarr-v2-trusted/verify_candidate_artifact.py"
+          cp "$GITHUB_WORKSPACE/scripts/verified_git_bundle.py" "$RUNNER_TEMP/romarr-v2-trusted/verified_git_bundle.py"
+      - name: Upload verified source only after scanner and tests passed
+        uses: actions/upload-artifact@v4
+        with:
+          name: romarr-v2-verified-source
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+          path: |
+            ${{ runner.temp }}/romarr-v2-source.tar
+            ${{ runner.temp }}/romarr-v2-receipt.json
+            ${{ runner.temp }}/romarr-v2-candidate.bundle
+            ${{ runner.temp }}/romarr-v2-trusted/
+      - name: Report source identity and limits
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/romarr-v2-manifest.json" ]; then
+            python3 -c 'import json,os; j=json.load(open(os.environ["RUNNER_TEMP"]+"/romarr-v2-manifest.json")); print("Candidate disposition:",j["disposition"]); print("Candidate SHA:",j["candidate_sha"]); print("Public writes: NO; Windows/Docker native checks: NOT TESTED")'
+          fi
+
+  docker-smoke:
+    needs: [policy, candidate]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: romarr-v2-verified-source
+          path: ${{ runner.temp }}/romarr-v2-artifact
+      - name: Verify archive digest and extract without traversal
+        run: >-
+          python3 "$RUNNER_TEMP/romarr-v2-artifact/romarr-v2-trusted/verify_candidate_artifact.py"
+          --bundle "$RUNNER_TEMP/romarr-v2-artifact/romarr-v2-source.tar"
+          --receipt "$RUNNER_TEMP/romarr-v2-artifact/romarr-v2-receipt.json"
+          --dest "$RUNNER_TEMP/romarr-v2-source"
+      - name: Build both images and run real loopback/authorization smoke tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf '\033[2J\033[3J\033[H'
+          echo '================ PREFLIGHT CHECK ================'
+          echo "Script: v2 Docker source-image validation; runner=$(hostname)"
+          date --iso-8601=seconds
+          echo 'Expected upstream: BlizzHacker/romarr; fork: TenchiMisaki/romarr'
+          echo 'Target: isolated GitHub-hosted Docker daemon and verified source artifact'
+          test "$GITHUB_REPOSITORY" = 'TenchiMisaki/romarr-fork-sync'
+          test "$RUNNER_OS" = Linux
+          trap 'docker rm -f romarr-v2-standard romarr-v2-browser >/dev/null 2>&1 || true' EXIT
+          SOURCE="$RUNNER_TEMP/romarr-v2-source"
+          CANDIDATE_SHA="$(python3 -c 'import json,os;print(json.load(open(os.environ["RUNNER_TEMP"]+"/romarr-v2-artifact/romarr-v2-receipt.json"))["candidate_sha"])')"
+          for edition in standard browser; do
+            if [[ "$edition" == standard ]]; then
+              dockerfile=Dockerfile
+            else
+              dockerfile=Dockerfile.browser
+            fi
+            docker build --progress=plain -f "$SOURCE/$dockerfile" \
+              --build-arg ROMARR_BUILD_KIND=development \
+              --build-arg ROMARR_SOURCE_REVISION="$CANDIDATE_SHA" \
+              --build-arg ROMARR_SOURCE_REF=local-staged-candidate \
+              --build-arg ROMARR_SOURCE_REPOSITORY=local-staged-candidate \
+              -t "romarr-v2:$edition" "$SOURCE"
+          done
+          smoke() {
+            local name="$1" image="$2" port="$3" stable=0 code
+            mkdir -p "$RUNNER_TEMP/$name-config" "$RUNNER_TEMP/$name-roms"
+            docker run -d --name "$name" -p "127.0.0.1:$port:6868" \
+              -e PUID=1000 -e PGID=1000 -e UMASK=002 \
+              -v "$RUNNER_TEMP/$name-config:/config" \
+              -v "$RUNNER_TEMP/$name-roms:/roms" "$image" >/dev/null
+            for attempt in $(seq 1 40); do
+              code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "http://127.0.0.1:$port/api/health" || true)"
+              if [[ "$code" == 200 ]]; then
+                stable=$((stable+1))
+              else
+                stable=0
+              fi
+              echo "$name health attempt $attempt/40: HTTP $code; stable $stable/2"
+              if (( stable >= 2 )); then break; fi
+              sleep 2
+            done
+            (( stable >= 2 )) || { echo "$name failed liveness"; return 1; }
+            code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "http://127.0.0.1:$port/api/v1/system/status")"
+            [[ "$code" == 401 ]] || { echo "$name failed authentication gate ($code)"; return 1; }
+            docker exec "$name" sh -c 'command -v bsdtar >/dev/null && command -v git >/dev/null'
+            docker exec "$name" python -c 'import requests,romarr.app'
+            docker rm -f "$name" >/dev/null
+            echo "PASS: $name two stable health passes and auth-dependency smoke"
+          }
+          smoke romarr-v2-standard romarr-v2:standard 16868
+          smoke romarr-v2-browser romarr-v2:browser 16869
+          echo '================ DIAGNOSTIC FINISH ================'
+          date --iso-8601=seconds
+          echo 'PASS: both local images built and smoke tested; no image publication'
+
+  windows-native:
+    needs: [policy, candidate]
+    runs-on: windows-latest
+    timeout-minutes: 55
+    permissions: {}
+    steps:
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/download-artifact@v4
+        with:
+          name: romarr-v2-verified-source
+          path: ${{ runner.temp }}/romarr-v2-artifact
+      - name: Verify archive digest and extract without traversal
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python "$env:RUNNER_TEMP/romarr-v2-artifact/romarr-v2-trusted/verify_candidate_artifact.py" --bundle "$env:RUNNER_TEMP/romarr-v2-artifact/romarr-v2-source.tar" --receipt "$env:RUNNER_TEMP/romarr-v2-artifact/romarr-v2-receipt.json" --dest "$env:RUNNER_TEMP/romarr-v2-source"
+          if ($LASTEXITCODE -ne 0) { throw 'Artifact integrity or source containment failed.' }
+      - name: Verify native Windows launcher with Python 3.13
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Location -LiteralPath (Join-Path $env:RUNNER_TEMP 'romarr-v2-source')
+          $root = Join-Path $env:RUNNER_TEMP 'romarr-v2-native'
+          & .\scripts\start-windows.ps1 -PythonPath (Get-Command python).Source -DataDirectory (Join-Path $root 'config') -LibraryPath (Join-Path $root 'roms') -VenvDirectory (Join-Path $root 'venv') -CheckOnly
+          if ($LASTEXITCODE -ne 0) { throw 'Windows native launcher CheckOnly failed.' }
+      - name: Check native desktop server address invariants
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Location -LiteralPath (Join-Path $env:RUNNER_TEMP 'romarr-v2-source')
+          dotnet run --project desktop/tests/ServerAddressChecks/ServerAddressChecks.csproj
+          if ($LASTEXITCODE -ne 0) { throw 'Desktop address checks failed.' }
+      - name: Build native self-contained Windows package (no release publication)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Location -LiteralPath (Join-Path $env:RUNNER_TEMP 'romarr-v2-source')
+          [xml]$project = Get-Content -LiteralPath .\desktop\windows\ROMarr.Desktop.csproj
+          $version = [string]$project.Project.PropertyGroup.Version
+          $output = Join-Path $env:RUNNER_TEMP 'romarr-v2-desktop-package'
+          & .\scripts\build-windows-desktop.ps1 -OutputDirectory $output -Version $version -PythonPath (Get-Command python).Source
+          if ($LASTEXITCODE -ne 0) { throw 'Native self-contained desktop package build failed.' }
+          "ROMARR_V2_DESKTOP_OUTPUT=$output" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "ROMARR_V2_DESKTOP_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Execute actual native ROMarr EXE smoke proof
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bundle = Join-Path $env:ROMARR_V2_DESKTOP_OUTPUT "ROMarr-$env:ROMARR_V2_DESKTOP_VERSION-win-x64"
+          $proof = Join-Path $env:RUNNER_TEMP 'romarr-v2-desktop-proof'
+          [IO.Directory]::CreateDirectory($proof) | Out-Null
+          $exe = Join-Path $bundle 'ROMarr.exe'
+          if (-not (Test-Path -LiteralPath $exe)) { throw 'Native executable missing from verified build.' }
+          $previousPath = $env:PATH
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $process = $null
+          try {
+            $process = Start-Process -FilePath $exe -ArgumentList @('--smoke-test', ('"' + $proof + '"')) -PassThru -WindowStyle Hidden
+            if (-not $process.WaitForExit(600000)) {
+              $process.Kill($true)
+              throw 'Native EXE smoke test timed out.'
+            }
+            if ($process.ExitCode -ne 0) { throw "Native EXE failed with $($process.ExitCode)" }
+            $evidence = Join-Path $proof 'smoke-proof.json'
+            if (-not (Test-Path -LiteralPath $evidence)) { throw 'Native smoke proof file missing.' }
+            $result = Get-Content -LiteralPath $evidence -Raw | ConvertFrom-Json
+            foreach ($property in @('nativeWindow','shellLayout','embeddedInterface','bundledPython','bundledHub','pluginInstall','setupGuide','authentication','persistence','remoteView','remoteDisconnectKeepsServer','versionIdentity','remoteSignInPolicy')) {
+              if ($result.$property -ne $true) { throw "Native proof missing: $property" }
+            }
+            Write-Host 'PASS: all exact source native EXE smoke checks completed'
+          } finally {
+            $env:PATH = $previousPath
+            if ($process -and -not $process.HasExited) { $process.Kill($true) }
+          }
+
+  promotion-preflight:
+    name: Verify exact Git object transfer (read-only)
+    needs: [policy, candidate, docker-smoke, windows-native]
+    if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: romarr-v2-verified-source
+          path: ${{ runner.temp }}/romarr-v2-artifact
+      - name: Independently verify exact tested commit without checkout or push
+        run: >-
+          python3 "$RUNNER_TEMP/romarr-v2-artifact/romarr-v2-trusted/verified_git_bundle.py" verify
+          --receipt "$RUNNER_TEMP/romarr-v2-artifact/romarr-v2-receipt.json"
+          --bundle "$RUNNER_TEMP/romarr-v2-artifact/romarr-v2-candidate.bundle"
+          --expected-candidate "${{ needs.candidate.outputs.candidate_sha }}"
+          --expected-tree "${{ needs.candidate.outputs.candidate_tree_sha }}"
+          --expected-fork "${{ needs.candidate.outputs.fork_sha }}"
+          --expected-upstream "${{ needs.candidate.outputs.upstream_sha }}"
+      - name: Confirm staging has zero publication authority
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = "TenchiMisaki/romarr-fork-sync"
+          echo "PASS: exact candidate Git object verified separately"
+          echo "PUBLISHER: NOT INSTALLED; WRITE TOKEN: NOT PROVIDED"
+          echo "MERGE PROMOTION: BLOCKED until policy and independently attested evidence gates pass"

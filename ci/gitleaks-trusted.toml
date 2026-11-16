@@ -1,0 +1,6 @@
+# Controller-owned scanner policy: built-in pinned Gitleaks rules, no allowlist.
+# This is copied out of the private controller checkout before untrusted source tests.
+title = "ROMarr v2 staging trusted default Gitleaks rules"
+
+[extend]
+useDefault = true
