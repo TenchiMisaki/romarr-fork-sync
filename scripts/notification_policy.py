@@ -7,7 +7,10 @@ import hashlib
 import re
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
-FAILURES = {"SOURCE_MISMATCH", "MERGE_CONFLICT", "SECURITY_BLOCKED",
+# DIVERGED is the selected fast-forward-or-notify condition. Preserve the
+# historical MERGE_CONFLICT identifier for existing private v2 receipts/tests;
+# no automatic merge publisher is authorized by either outcome.
+FAILURES = {"DIVERGED", "SOURCE_MISMATCH", "MERGE_CONFLICT", "SECURITY_BLOCKED",
             "VALIDATION_FAILED", "PERMISSION_DENIED", "PUBLISH_REJECTED"}
 SUCCESSES = {"IDENTICAL", "AHEAD_NOOP", "FAST_FORWARD", "MERGE_VERIFIED"}
 MAX_SILENCE = 6 * 3600

@@ -1,4 +1,4 @@
-"""Same-failure email suppression: deterministic, no side effects."""
+"""Pure divergence/failure notification decisions; no actual alert delivery."""
 import unittest
 from scripts.notification_policy import NotificationBlocked, decide, receipt_transition
 
@@ -6,7 +6,7 @@ A = "a" * 40
 B = "b" * 40
 C = "c" * 40
 
-def event(outcome="MERGE_CONFLICT", fork=A, upstream=B):
+def event(outcome="DIVERGED", fork=A, upstream=B):
     return {"repository": "TenchiMisaki/romarr",
             "fork_sha": fork, "upstream_sha": upstream, "outcome": outcome}
 
@@ -74,6 +74,33 @@ class NotificationPolicyTests(unittest.TestCase):
 
     def test_unrecognized_error_blocks(self):
         with self.assertRaises(NotificationBlocked): decide(event("WHATEVER"),None,200)
+
+
+    def test_diverged_is_explicit_alert_outcome(self):
+        result = decide(event("DIVERGED"), None, 200)
+        self.assertEqual(result["action"], "ALERT")
+
+    def test_diverged_repeat_requires_verified_delivery(self):
+        ev = event("DIVERGED")
+        previous = delivered(ev, 100)
+        self.assertEqual(decide(ev, previous, 200)["action"], "SUPPRESS_REPEAT")
+        previous["alert_delivered"] = False
+        self.assertEqual(decide(ev, previous, 200)["action"], "ALERT")
+
+    def test_divergence_recovery_is_write_free_success(self):
+        prev = delivered(event("DIVERGED"), 100)
+        self.assertEqual(
+            decide(event("AHEAD_NOOP"), prev, 200)["action"], "RECOVERY"
+        )
+
+    def test_legacy_v2_merge_conflict_receipt_is_preserved(self):
+        self.assertEqual(
+            decide(event("MERGE_CONFLICT"), None, 200)["action"], "ALERT"
+        )
+
+    def test_no_sha_unknown_source_still_fails_closed(self):
+        with self.assertRaises(NotificationBlocked):
+            decide(event("DIVERGED", fork=None), None, 200)
 
 
 class NotificationReceiptTests(unittest.TestCase):
