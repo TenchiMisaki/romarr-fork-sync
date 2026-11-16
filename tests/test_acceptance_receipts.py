@@ -21,7 +21,10 @@ def fixture():
         "pull_requests": [{"number": 1, "head": {"sha": HEAD}, "base": {"sha": BASE}}],
     }
     jobs = [{
-        "id": 100 + i, "run_id": 9001, "name": name,
+        "id": 100 + i, "run_id": 9001, "run_attempt": 1,
+        "run_url": "https://api.github.com/repos/TenchiMisaki/romarr-fork-sync/actions/runs/9001",
+        "check_run_url": f"https://api.github.com/repos/TenchiMisaki/romarr-fork-sync/check-runs/{100+i}",
+        "head_sha": HEAD, "name": name,
         "status": "completed", "conclusion": "success",
         "steps": [{"name": "checkout", "status": "completed", "conclusion": "success"},
                   {"name": "run tests", "status": "completed", "conclusion": "success"}],
@@ -76,6 +79,30 @@ class AcceptanceReceiptTests(unittest.TestCase):
     def test_wrong_attempt_blocks(self):
         run, jobs = fixture()
         jobs[0]["run_attempt"] = 2
+        with self.assertRaises(AcceptanceReceiptBlocked):
+            validate_fetched_run_snapshot(run, jobs, HEAD)
+
+    def test_missing_attempt_on_any_job_blocks(self):
+        run, jobs = fixture()
+        del jobs[0]["run_attempt"]
+        with self.assertRaises(AcceptanceReceiptBlocked):
+            validate_fetched_run_snapshot(run, jobs, HEAD)
+
+    def test_different_job_head_blocks(self):
+        run, jobs = fixture()
+        jobs[0]["head_sha"] = "f" * 40
+        with self.assertRaises(AcceptanceReceiptBlocked):
+            validate_fetched_run_snapshot(run, jobs, HEAD)
+
+    def test_wrong_job_run_url_blocks(self):
+        run, jobs = fixture()
+        jobs[0]["run_url"] += "/other"
+        with self.assertRaises(AcceptanceReceiptBlocked):
+            validate_fetched_run_snapshot(run, jobs, HEAD)
+
+    def test_wrong_check_url_blocks(self):
+        run, jobs = fixture()
+        jobs[0]["check_run_url"] = jobs[1]["check_run_url"]
         with self.assertRaises(AcceptanceReceiptBlocked):
             validate_fetched_run_snapshot(run, jobs, HEAD)
 
