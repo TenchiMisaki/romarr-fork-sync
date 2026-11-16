@@ -2,11 +2,13 @@
 import io
 import subprocess
 import unittest
+import urllib.request
+from urllib.response import addinfourl
 from unittest.mock import patch
 
 from scripts.collect_source_evidence import (
     API, EXPECTED_REF, FORK, UPSTREAM, SourceEvidenceBlocked,
-    collect_two, git_tip, github_json, observe_once, rest_tip,
+    RejectRedirect, collect_two, git_tip, github_json, observe_once, rest_tip,
 )
 
 
@@ -99,13 +101,14 @@ class SourceCollectorTests(unittest.TestCase):
     def test_rest_http_request_has_no_authorization_or_mutation(self):
         endpoint = API + "/repos/" + UPSTREAM
         response = FakeResponse(endpoint, b'{"full_name":"BlizzHacker/romarr"}')
-        with patch("scripts.collect_source_evidence.urllib.request.urlopen",
-                   return_value=response) as call:
+        with patch("scripts.collect_source_evidence.urllib.request.build_opener") as build:
+            build.return_value.open.return_value = response
             self.assertEqual(github_json("/repos/" + UPSTREAM)["full_name"], UPSTREAM)
-            req = call.call_args.args[0]
+            req = build.return_value.open.call_args.args[0]
             self.assertEqual(req.get_method(), "GET")
             self.assertNotIn("Authorization", req.headers)
-            self.assertEqual(call.call_args.kwargs["timeout"], 20)
+            self.assertEqual(build.return_value.open.call_args.kwargs["timeout"], 20)
+            self.assertEqual(type(build.call_args.args[0]).__name__, "RejectRedirect")
 
     def test_rest_redirect_and_malformed_data_fail_closed(self):
         endpoint = API + "/repos/" + FORK
@@ -116,10 +119,59 @@ class SourceCollectorTests(unittest.TestCase):
             FakeResponse(endpoint, b'[]'),
         ):
             with self.subTest(response=response), patch(
-                    "scripts.collect_source_evidence.urllib.request.urlopen",
-                    return_value=response):
+                    "scripts.collect_source_evidence.urllib.request.build_opener"
+            ) as build:
+                build.return_value.open.return_value = response
                 with self.assertRaises(SourceEvidenceBlocked):
                     github_json("/repos/" + FORK)
+
+    def test_roundtrip_redirect_chain_is_blocked_before_first_hop(self):
+        """A redirect away and back must never pass via final-URL equality."""
+        endpoint = API + "/repos/" + UPSTREAM
+
+        class SyntheticRedirects(urllib.request.HTTPSHandler):
+            handler_order = 100
+
+            def __init__(self):
+                self.visited = []
+
+            def https_open(self, req):
+                self.visited.append(req.full_url)
+                index = len(self.visited)
+                if index < 3:
+                    target = ("https://redirect.invalid/temporary"
+                              if index == 1 else endpoint)
+                    result = addinfourl(io.BytesIO(b""), {"location": target},
+                                        req.full_url, code=302)
+                    result.msg = "Found"
+                else:
+                    result = addinfourl(io.BytesIO(b'{"verified":true}'),
+                                        {}, req.full_url, code=200)
+                    result.msg = "OK"
+                return result
+
+        # Show that a normal opener follows two hops back to the original URL.
+        unguarded_handler = SyntheticRedirects()
+        unguarded = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}), unguarded_handler
+        )
+        with unguarded.open(urllib.request.Request(endpoint), timeout=1) as answer:
+            self.assertEqual(answer.geturl(), endpoint)
+            self.assertEqual(answer.status, 200)
+        self.assertEqual(len(unguarded_handler.visited), 3)
+
+        # Exercise the production no-redirect opener against the same chain.
+        guarded_handler = SyntheticRedirects()
+        guarded = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
+            RejectRedirect(),
+            guarded_handler,
+        )
+        with patch("scripts.collect_source_evidence.urllib.request.build_opener",
+                   return_value=guarded):
+            with self.assertRaisesRegex(SourceEvidenceBlocked, "redirect refused"):
+                github_json("/repos/" + UPSTREAM)
+        self.assertEqual(guarded_handler.visited, [endpoint])
 
     def test_two_observations_and_no_publication_authority(self):
         a = "a" * 40
