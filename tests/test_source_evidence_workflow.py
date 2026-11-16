@@ -43,12 +43,11 @@ class SourceEvidenceWorkflowTests(unittest.TestCase):
         self.assertNotIn("if: always()", self.source)
 
     def test_preserves_existing_independent_five_job_acceptance(self):
+        # Protect all five actual job IDs; the object-transfer gate is
+        # promotion-preflight, not a skipped placeholder assertion.
         for job in ("  policy:", "  candidate:", "  docker-smoke:",
-                    "  windows-native:", "  verify-transfer:"):
-            # Exact transfer job spelling can differ, but this diagnostic
-            # must never be added as an acceptance-receipt requirement.
-            if job != "  verify-transfer:":
-                self.assertIn(job, self.acceptance)
+                    "  windows-native:", "  promotion-preflight:"):
+            self.assertIn(job, self.acceptance)
         self.assertNotIn("source-ref-diagnostic:", self.acceptance)
         self.assertIn("  source-ref-diagnostic:", self.source)
 
