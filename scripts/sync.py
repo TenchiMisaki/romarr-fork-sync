@@ -24,6 +24,13 @@ class SyncBlocked(RuntimeError):
     """Unsafe state or unavailable verification. Never write in this state."""
 
 
+class RejectRedirect(urllib.request.HTTPRedirectHandler):
+    """Never forward the publishing token to a redirected URL."""
+
+    def redirect_request(self, req, fp, code, msg, hdrs, newurl):
+        raise SyncBlocked("GitHub API redirect refused")
+
+
 def now():
     return dt.datetime.now().astimezone().isoformat(timespec="seconds")
 
@@ -50,10 +57,13 @@ def api(method, path, token, payload=None):
             **({"Content-Type": "application/json"} if data is not None else {}),
         },
     )
+    opener = urllib.request.build_opener(RejectRedirect())
     attempts = 3 if method == "GET" else 1  # Never retry a potentially applied write.
     for attempt in range(1, attempts + 1):
         try:
-            with urllib.request.urlopen(req, timeout=15) as response:
+            with opener.open(req, timeout=15) as response:
+                if response.geturl() != API + path:
+                    raise SyncBlocked("Unexpected GitHub API response URL")
                 return json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as ex:
             transient = ex.code == 429 or 500 <= ex.code <= 504
