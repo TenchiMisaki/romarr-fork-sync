@@ -8,6 +8,8 @@ on:
       - tests/test_merge_policy.py
       - scripts/source_integrity.py
       - tests/test_source_integrity.py
+      - scripts/adjudicate_scan.py
+      - tests/test_adjudicate_scan.py
       - .github/workflows/merge-v2-policy.yml
   workflow_dispatch:
 
@@ -42,37 +44,24 @@ jobs:
           python3 scripts/validate_candidate.py
           --workspace "$RUNNER_TEMP/romarr-v2-candidate"
           --manifest "$RUNNER_TEMP/romarr-v2-manifest.json"
-      - name: Scan full candidate tree using pinned Gitleaks image
+      - name: Scan candidate tree and classify exact known public test vectors
+        shell: bash
         run: |
+          set -euo pipefail
           mkdir -p "$RUNNER_TEMP/romarr-v2-scanner-private"
+          trap 'rm -rf -- "$RUNNER_TEMP/romarr-v2-scanner-private"' EXIT
+          set +e
           docker run --rm --network none --read-only \
             -v "$RUNNER_TEMP/romarr-v2-candidate:/source:ro" \
             -v "$RUNNER_TEMP/romarr-v2-scanner-private:/report" \
             ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:b109bc5f8f76a38196a3e413704fc5b9e3c32360bce4e4b603bd6f45b3721dbb \
             dir --redact --report-format json --report-path /report/findings.json /source
-      - name: Report scanner finding metadata without secret values
-        if: always()
-        shell: bash
-        run: |
-          python3 - <<'PY'
-          import json, os
-          from pathlib import Path
-          report=Path(os.environ["RUNNER_TEMP"])/"romarr-v2-scanner-private"/"findings.json"
-          if report.is_file():
-              data=json.loads(report.read_text(encoding="utf-8"))
-              if not isinstance(data,list):
-                  raise ValueError("Unexpected Gitleaks JSON structure")
-              print("Scanner finding count:",len(data))
-              for item in data[:20]:
-                  name=str(item.get("File",""))
-                  rule=str(item.get("RuleID",""))
-                  line=item.get("StartLine","")
-                  # Report public source location and rule only; NEVER print secrets.
-                  print("Finding metadata:",rule[:100],name[:180],str(line)[:20])
-          else:
-              print("Scanner report unavailable; no conclusions from this step")
-          PY
-          rm -rf -- "$RUNNER_TEMP/romarr-v2-scanner-private"
+          scan_exit="$?"
+          set -e
+          python3 scripts/adjudicate_scan.py \
+            --source "$RUNNER_TEMP/romarr-v2-candidate" \
+            --report "$RUNNER_TEMP/romarr-v2-scanner-private/findings.json" \
+            --scanner-exit "$scan_exit"
       - name: Scan outgoing Git history (exact merge-base through candidate)
         shell: bash
         run: |
