@@ -204,6 +204,10 @@ def main():
         disposition = "fast-forward-only"
     else:
         disposition = "merge-candidate"
+    if disposition == "fast-forward-only":
+        # The existing fast-forward-only scheduler owns this transition.
+        # This isolated two-parent merge validator cannot attest a fast-forward.
+        raise CandidateBlocked("Fast-forward-only source state is unsupported by the merge-candidate staging workflow; no candidate was tested")
     git(workspace, "checkout", "--detach", "--quiet", fork)
     candidate = fork
     if disposition == "merge-candidate":
