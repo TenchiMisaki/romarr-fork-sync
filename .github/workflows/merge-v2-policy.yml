@@ -16,6 +16,7 @@ on:
       - tests/test_adjudicate_scan.py
       - scripts/package_candidate.py
       - scripts/materialize_history_blobs.py
+      - scripts/materialize_history_paths.py
       - scripts/verify_history_scan.py
       - ci/Dockerfile.candidate-tests
       - ci/gitleaks-trusted.toml
@@ -40,6 +41,7 @@ on:
       - tests/test_workflow_security_boundary.py
       - tests/test_scanner_security.py
       - tests/test_history_blob_export.py
+      - tests/test_history_path_aliases.py
       - tests/test_verify_history_scan.py
       - .github/workflows/merge-v2-policy.yml
   workflow_dispatch:
@@ -241,6 +243,61 @@ jobs:
             exit 2
           fi
           echo 'PASS: PDF-signature history blob is rejected when MIME detection skips scanning'
+          # A path-restricted Terraform rule must detect a short synthetic
+          # password introduced and deleted in .tf history. The raw OID.txt
+          # scan alone cannot supply the filename-based rule predicate.
+          TF_BASE="$(git -C "$REPO" rev-parse HEAD)"
+          printf 'password = "n7q2v9x4"\n' > "$REPO/main.tf"
+          git -C "$REPO" add main.tf
+          git -C "$REPO" commit -qm 'synthetic path-dependent rule canary'
+          git -C "$REPO" rm -q main.tf
+          git -C "$REPO" commit -qm 'delete Terraform canary'
+          TF_HEAD="$(git -C "$REPO" rev-parse HEAD)"
+          python3 scripts/materialize_history_blobs.py \
+            --source "$REPO" --base "$TF_BASE" --head "$TF_HEAD" \
+            --dest "$TEST_DIR/tf-raw" --manifest "$TEST_DIR/report/tf-raw.json"
+          python3 scripts/materialize_history_paths.py \
+            --source "$REPO" --base "$TF_BASE" --head "$TF_HEAD" \
+            --raw-dir "$TEST_DIR/tf-raw" --raw-manifest "$TEST_DIR/report/tf-raw.json" \
+            --dest "$TEST_DIR/tf-paths" --manifest "$TEST_DIR/report/tf-paths.json"
+          set +e
+          docker run --rm --network none --read-only \
+            -v "$TEST_DIR/tf-paths:/source:ro" \
+            -v "$TEST_DIR/report:/report" \
+            -v "$RUNNER_TEMP/romarr-v2-scanner-trusted:/trusted:ro" \
+            ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:b109bc5f8f76a38196a3e413704fc5b9e3c32360bce4e4b603bd6f45b3721dbb \
+            dir --redact --config /trusted/config.toml --gitleaks-ignore-path /trusted \
+            --ignore-gitleaks-allow --report-format json --report-path /report/tf-findings.json /source \
+            > "$TEST_DIR/report/tf-scan.log" 2>&1
+          TF_SCAN_EXIT="$?"
+          set -e
+          if [[ "$TF_SCAN_EXIT" != '1' ]]; then
+            echo 'BLOCKED: historical Terraform path-dependent rule was not detected'
+            exit 2
+          fi
+          python3 - "$TEST_DIR/report/tf-findings.json" <<'PY'
+          import json, pathlib, sys
+          findings = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+          if not isinstance(findings, list) or not any(
+              isinstance(item, dict) and item.get("RuleID") == "hashicorp-tf-password"
+              and str(item.get("File", "")).endswith("/main.tf")
+              for item in findings
+          ):
+              raise SystemExit("BLOCKED: missing historical Terraform password finding")
+          print("PASS: historical Terraform extension-based rule detected synthetic password")
+          PY
+          set +e
+          python3 scripts/verify_history_scan.py \
+            --inventory "$TEST_DIR/report/tf-paths.json" \
+            --report "$TEST_DIR/report/tf-findings.json" --scanner-exit "$TF_SCAN_EXIT" \
+            > "$TEST_DIR/report/tf-verification.log" 2>&1
+          TF_VERIFY_EXIT="$?"
+          set -e
+          if [[ "$TF_VERIFY_EXIT" != '2' ]]; then
+            echo 'BLOCKED: real historical Terraform finding was not rejected'
+            exit 2
+          fi
+          echo 'PASS: trusted path-aware gate rejected deleted historical Terraform password'
       - name: Scan candidate tree and classify exact known public test vectors
         shell: bash
         run: |
@@ -270,7 +327,8 @@ jobs:
           BLOBS="$RUNNER_TEMP/romarr-v2-history-blobs"
           PRIVATE="$RUNNER_TEMP/romarr-v2-history-private"
           mkdir -p "$PRIVATE"
-          trap 'rm -rf -- "$BLOBS" "$PRIVATE"' EXIT
+          PATH_BLOBS="$RUNNER_TEMP/romarr-v2-history-original-paths"
+          trap 'rm -rf -- "$BLOBS" "$PATH_BLOBS" "$PRIVATE"' EXIT
           python3 scripts/materialize_history_blobs.py \
             --source "$RUNNER_TEMP/romarr-v2-candidate" \
             --base "$BASE_SHA" --head "$CANDIDATE_SHA" --dest "$BLOBS" \
@@ -298,6 +356,34 @@ jobs:
           python3 scripts/verify_history_scan.py \
             --inventory "$PRIVATE/inventory.json" \
             --report "$PRIVATE/findings.json" --scanner-exit "$scan_exit"
+          # The raw OID scan cannot match extension/path-restricted Gitleaks
+          # rules. Scan every historic filename alias under its original
+          # relative path, independently requiring a canary per alias.
+          python3 scripts/materialize_history_paths.py \
+            --source "$RUNNER_TEMP/romarr-v2-candidate" \
+            --base "$BASE_SHA" --head "$CANDIDATE_SHA" \
+            --raw-dir "$BLOBS" --raw-manifest "$PRIVATE/inventory.json" \
+            --dest "$PATH_BLOBS" --manifest "$PRIVATE/paths.json"
+          ALIAS_COUNT="$(python3 -c 'import json,sys;print(len(json.load(open(sys.argv[1], encoding="utf-8"))["blobs"]))' "$PRIVATE/paths.json")"
+          if [[ "$ALIAS_COUNT" == '0' ]]; then
+            printf '[]\n' > "$PRIVATE/path-findings.json"
+            path_exit=0
+          else
+            set +e
+            docker run --rm --network none --read-only \
+              -v "$PATH_BLOBS:/source:ro" \
+              -v "$PRIVATE:/report" \
+              -v "$RUNNER_TEMP/romarr-v2-scanner-trusted:/trusted:ro" \
+              ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:b109bc5f8f76a38196a3e413704fc5b9e3c32360bce4e4b603bd6f45b3721dbb \
+              dir --redact --config /trusted/config.toml --gitleaks-ignore-path /trusted \
+              --ignore-gitleaks-allow --report-format json --report-path /report/path-findings.json /source \
+              > "$PRIVATE/path-scan.log" 2>&1
+            path_exit="$?"
+            set -e
+          fi
+          python3 scripts/verify_history_scan.py \
+            --inventory "$PRIVATE/paths.json" \
+            --report "$PRIVATE/path-findings.json" --scanner-exit "$path_exit"
       - name: Run candidate Python tests without controller checkout or credentials
         shell: bash
         run: |
