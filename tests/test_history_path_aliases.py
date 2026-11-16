@@ -50,10 +50,12 @@ class HistoricalPathScanTests(unittest.TestCase):
             raw_manifest = json.loads((root / "raw.json").read_text(encoding="utf-8"))
             path_manifest = json.loads((root / "paths.json").read_text(encoding="utf-8"))
             self.assertIn(oid, [entry["oid"] for entry in raw_manifest["blobs"]])
-            self.assertIn({"oid": oid, "file": oid + "/main.tf",
-                           "line": next(x["line"] for x in raw_manifest["blobs"] if x["oid"] == oid)},
-                          path_manifest["blobs"])
-            self.assertTrue((root / "paths" / oid / "main.tf").read_bytes().startswith(
+            tf_aliases = [item for item in path_manifest["blobs"]
+                          if item["oid"] == oid and item["file"].endswith("/main.tf")]
+            self.assertEqual(len(tf_aliases), 1)
+            self.assertEqual(tf_aliases[0]["line"], next(
+                item["line"] for item in raw_manifest["blobs"] if item["oid"] == oid))
+            self.assertTrue((root / "paths" / tf_aliases[0]["file"]).read_bytes().startswith(
                 b'password = "n7q2v9x4"\n'))
             self.assertTrue((root / "raw" / (oid + ".txt")).is_file())
 
@@ -75,8 +77,41 @@ class HistoricalPathScanTests(unittest.TestCase):
                          root / "paths", root / "paths.json")
             aliases = [entry["file"] for entry in json.loads(
                 (root / "paths.json").read_text(encoding="utf-8"))["blobs"] if entry["oid"] == oid]
-            self.assertEqual(aliases, [oid + "/bar.hcl", oid + "/foo.tf"])
+            self.assertEqual([name.rsplit("/", 1)[-1] for name in aliases],
+                             ["bar.hcl", "foo.tf"])
+            self.assertEqual(len({name.split("/")[1] for name in aliases}), 2)
             self.assertTrue(all((root / "paths" / name).is_file() for name in aliases))
+
+    def test_file_to_directory_transition_does_not_collide(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            base = setup(repo)
+            (repo / "settings.tf").write_text('password = "n7q2v9x4"\n',
+                                              encoding="utf-8")
+            git(repo, "add", ".")
+            git(repo, "commit", "-m", "settings as a file")
+            oid = git(repo, "rev-parse", "HEAD:settings.tf")
+            git(repo, "rm", "settings.tf")
+            (repo / "settings.tf").mkdir()
+            (repo / "settings.tf" / "child.tf").write_text(
+                'password = "n7q2v9x4"\n', encoding="utf-8")
+            git(repo, "add", ".")
+            git(repo, "commit", "-m", "settings becomes a directory")
+            head = git(repo, "rev-parse", "HEAD")
+            export(repo, base, head, root / "raw", root / "raw.json")
+            export_paths(repo, base, head, root / "raw", root / "raw.json",
+                         root / "paths", root / "paths.json")
+            records = [r for r in json.loads(
+                (root / "paths.json").read_text(encoding="utf-8"))["blobs"]
+                if r["oid"] == oid]
+            self.assertEqual(len(records), 2)
+            self.assertEqual([r["file"].split("/", 2)[-1] for r in records],
+                             ["settings.tf", "settings.tf/child.tf"])
+            self.assertEqual(len({r["file"].split("/")[1] for r in records}), 2)
+            self.assertTrue(all((root / "paths" / r["file"]).is_file()
+                                for r in records))
 
     def test_pinned_five_path_rules_match_only_relevant_filenames(self):
         self.assertEqual(set(PATH_RESTRICTED_RULES), {
