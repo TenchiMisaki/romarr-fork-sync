@@ -7,6 +7,7 @@ on:
       - tests/test_sync.py
       - scripts/merge_policy.py
       - scripts/validate_candidate.py
+      - tests/test_validate_candidate.py
       - tests/test_merge_policy.py
       - scripts/source_integrity.py
       - tests/test_source_integrity.py
