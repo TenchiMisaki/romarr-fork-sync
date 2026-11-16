@@ -80,15 +80,41 @@ def main():
     git(workspace, "remote", "add", "upstream", UPSTREAM_URL)
     if git(workspace, "remote", "get-url", "upstream").stdout.strip() != UPSTREAM_URL:
         raise CandidateBlocked("Upstream remote identity mismatch")
-    git(workspace, "fetch", "--quiet", "--no-tags", "upstream", "main", timeout=240)
-    fork = ref(workspace, "refs/remotes/fork/main")
-    upstream = ref(workspace, "FETCH_HEAD")
-    fork_live = git(workspace, "ls-remote", "--heads", "fork", "main").stdout.split()[0]
-    upstream_live = git(workspace, "ls-remote", "--heads", "upstream", "main").stdout.split()[0]
-    if fork_live != fork or upstream_live != upstream:
-        print(f"Fork fetched SHA: {fork}; remotely observed SHA: {fork_live}", flush=True)
-        print(f"Upstream fetched SHA: {upstream}; remotely observed SHA: {upstream_live}", flush=True)
-        raise CandidateBlocked("Remote main SHA mismatch between fetch and fresh probe; no writes")
+    # New upstream commits are a transient read-race, not a reason to reset a fork.
+    # Bounded refetches only; require two consecutive stable remote observations.
+    for attempt in range(1, 4):
+        git(workspace, "fetch", "--quiet", "--no-tags", "fork", "main", timeout=240)
+        fork = ref(workspace, "FETCH_HEAD")
+        git(workspace, "fetch", "--quiet", "--no-tags", "upstream", "main", timeout=240)
+        upstream = ref(workspace, "FETCH_HEAD")
+        stable = True
+        for stability_pass in range(1, 3):
+            fork_observed = git(workspace, "ls-remote", "--heads", "fork", "main").stdout.split()
+            upstream_observed = git(workspace, "ls-remote", "--heads", "upstream", "main").stdout.split()
+            if not fork_observed or not upstream_observed:
+                raise CandidateBlocked("Remote tip unavailable")
+            fork_live, upstream_live = fork_observed[0], upstream_observed[0]
+            if not SHA.fullmatch(fork_live) or not SHA.fullmatch(upstream_live):
+                raise CandidateBlocked("Remote returned invalid SHA")
+            if fork_live != fork or upstream_live != upstream:
+                stable = False
+                print(
+                    f"Transient source movement: attempt {attempt}/3; stability pass "
+                    f"{stability_pass}/2; fork fetched={fork} observed={fork_live}; "
+                    f"upstream fetched={upstream} observed={upstream_live}; "
+                    f"elapsed={time.monotonic() - START:.1f}s",
+                    flush=True,
+                )
+                break
+            if stability_pass == 1:
+                time.sleep(2)
+        if stable:
+            print(f"PASS: remote tips stable for 2/2 passes on attempt {attempt}/3", flush=True)
+            break
+        if attempt == 3:
+            raise CandidateBlocked("Branch moved during all 3 bounded attempts")
+        print(f"Retrying transient source movement in 3s (attempt {attempt}/3)", flush=True)
+        time.sleep(3)
     base = git(workspace, "merge-base", fork, upstream).stdout.strip()
     if not SHA.fullmatch(base):
         raise CandidateBlocked("Merge-base invalid")
