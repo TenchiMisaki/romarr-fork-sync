@@ -110,3 +110,167 @@ jobs:
           if [ -f "$RUNNER_TEMP/romarr-v2-manifest.json" ]; then
             python3 -c 'import json,os; j=json.load(open(os.environ["RUNNER_TEMP"]+"/romarr-v2-manifest.json")); print("Candidate disposition:",j["disposition"]); print("Candidate SHA:",j["candidate_sha"]); print("Public writes: NO; Windows/Docker native checks: NOT TESTED")'
           fi
+
+  docker-smoke:
+    needs: [policy, candidate]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: romarr-v2-verified-source
+          path: ${{ runner.temp }}/romarr-v2-artifact
+      - name: Verify archive digest and extract without traversal
+        run: >-
+          python3 scripts/verify_candidate_artifact.py
+          --bundle "$RUNNER_TEMP/romarr-v2-artifact/romarr-v2-source.tar"
+          --receipt "$RUNNER_TEMP/romarr-v2-artifact/romarr-v2-receipt.json"
+          --dest "$RUNNER_TEMP/romarr-v2-source"
+      - name: Build both images and run real loopback/authorization smoke tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf '\033[2J\033[3J\033[H'
+          echo '================ PREFLIGHT CHECK ================'
+          echo "Script: v2 Docker source-image validation; runner=$(hostname)"
+          date --iso-8601=seconds
+          echo 'Expected upstream: BlizzHacker/romarr; fork: TenchiMisaki/romarr'
+          echo 'Target: isolated GitHub-hosted Docker daemon and verified source artifact'
+          test "$GITHUB_REPOSITORY" = 'TenchiMisaki/romarr-fork-sync'
+          test "$RUNNER_OS" = Linux
+          trap 'docker rm -f romarr-v2-standard romarr-v2-browser >/dev/null 2>&1 || true' EXIT
+          SOURCE="$RUNNER_TEMP/romarr-v2-source"
+          CANDIDATE_SHA="$(python3 -c 'import json,os;print(json.load(open(os.environ["RUNNER_TEMP"]+"/romarr-v2-artifact/romarr-v2-receipt.json"))["candidate_sha"])')"
+          for edition in standard browser; do
+            if [[ "$edition" == standard ]]; then
+              dockerfile=Dockerfile
+            else
+              dockerfile=Dockerfile.browser
+            fi
+            docker build --progress=plain -f "$SOURCE/$dockerfile" \
+              --build-arg ROMARR_BUILD_KIND=development \
+              --build-arg ROMARR_SOURCE_REVISION="$CANDIDATE_SHA" \
+              --build-arg ROMARR_SOURCE_REF=local-staged-candidate \
+              --build-arg ROMARR_SOURCE_REPOSITORY=local-staged-candidate \
+              -t "romarr-v2:$edition" "$SOURCE"
+          done
+          smoke() {
+            local name="$1" image="$2" port="$3" stable=0 code
+            mkdir -p "$RUNNER_TEMP/$name-config" "$RUNNER_TEMP/$name-roms"
+            docker run -d --name "$name" -p "127.0.0.1:$port:6868" \
+              -e PUID=1000 -e PGID=1000 -e UMASK=002 \
+              -v "$RUNNER_TEMP/$name-config:/config" \
+              -v "$RUNNER_TEMP/$name-roms:/roms" "$image" >/dev/null
+            for attempt in $(seq 1 40); do
+              code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "http://127.0.0.1:$port/api/health" || true)"
+              if [[ "$code" == 200 ]]; then
+                stable=$((stable+1))
+              else
+                stable=0
+              fi
+              echo "$name health attempt $attempt/40: HTTP $code; stable $stable/2"
+              if (( stable >= 2 )); then break; fi
+              sleep 2
+            done
+            (( stable >= 2 )) || { echo "$name failed liveness"; return 1; }
+            code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 3 "http://127.0.0.1:$port/api/v1/system/status")"
+            [[ "$code" == 401 ]] || { echo "$name failed authentication gate ($code)"; return 1; }
+            docker exec "$name" sh -c 'command -v bsdtar >/dev/null && command -v git >/dev/null'
+            docker exec "$name" python -c 'import requests,romarr.app'
+            docker rm -f "$name" >/dev/null
+            echo "PASS: $name two stable health passes and auth-dependency smoke"
+          }
+          smoke romarr-v2-standard romarr-v2:standard 16868
+          smoke romarr-v2-browser romarr-v2:browser 16869
+          echo '================ DIAGNOSTIC FINISH ================'
+          date --iso-8601=seconds
+          echo 'PASS: both local images built and smoke tested; no image publication'
+
+  windows-native:
+    needs: [policy, candidate]
+    runs-on: windows-latest
+    timeout-minutes: 55
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/download-artifact@v4
+        with:
+          name: romarr-v2-verified-source
+          path: ${{ runner.temp }}/romarr-v2-artifact
+      - name: Verify archive digest and extract without traversal
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python scripts/verify_candidate_artifact.py --bundle "$env:RUNNER_TEMP/romarr-v2-artifact/romarr-v2-source.tar" --receipt "$env:RUNNER_TEMP/romarr-v2-artifact/romarr-v2-receipt.json" --dest "$env:RUNNER_TEMP/romarr-v2-source"
+          if ($LASTEXITCODE -ne 0) { throw 'Artifact integrity or source containment failed.' }
+      - name: Verify native Windows launcher with Python 3.13
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Location -LiteralPath (Join-Path $env:RUNNER_TEMP 'romarr-v2-source')
+          $root = Join-Path $env:RUNNER_TEMP 'romarr-v2-native'
+          & .\scripts\start-windows.ps1 -PythonPath (Get-Command python).Source -DataDirectory (Join-Path $root 'config') -LibraryPath (Join-Path $root 'roms') -VenvDirectory (Join-Path $root 'venv') -CheckOnly
+          if ($LASTEXITCODE -ne 0) { throw 'Windows native launcher CheckOnly failed.' }
+      - name: Check native desktop server address invariants
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Location -LiteralPath (Join-Path $env:RUNNER_TEMP 'romarr-v2-source')
+          dotnet run --project desktop/tests/ServerAddressChecks/ServerAddressChecks.csproj
+          if ($LASTEXITCODE -ne 0) { throw 'Desktop address checks failed.' }
+      - name: Build native self-contained Windows package (no release publication)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-Location -LiteralPath (Join-Path $env:RUNNER_TEMP 'romarr-v2-source')
+          [xml]$project = Get-Content -LiteralPath .\desktop\windows\ROMarr.Desktop.csproj
+          $version = [string]$project.Project.PropertyGroup.Version
+          $output = Join-Path $env:RUNNER_TEMP 'romarr-v2-desktop-package'
+          & .\scripts\build-windows-desktop.ps1 -OutputDirectory $output -Version $version -PythonPath (Get-Command python).Source
+          if ($LASTEXITCODE -ne 0) { throw 'Native self-contained desktop package build failed.' }
+          "ROMARR_V2_DESKTOP_OUTPUT=$output" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "ROMARR_V2_DESKTOP_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Execute actual native ROMarr EXE smoke proof
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bundle = Join-Path $env:ROMARR_V2_DESKTOP_OUTPUT "ROMarr-$env:ROMARR_V2_DESKTOP_VERSION-win-x64"
+          $proof = Join-Path $env:RUNNER_TEMP 'romarr-v2-desktop-proof'
+          [IO.Directory]::CreateDirectory($proof) | Out-Null
+          $exe = Join-Path $bundle 'ROMarr.exe'
+          if (-not (Test-Path -LiteralPath $exe)) { throw 'Native executable missing from verified build.' }
+          $previousPath = $env:PATH
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $process = $null
+          try {
+            $process = Start-Process -FilePath $exe -ArgumentList @('--smoke-test', ('"' + $proof + '"')) -PassThru -WindowStyle Hidden
+            if (-not $process.WaitForExit(600000)) {
+              $process.Kill($true)
+              throw 'Native EXE smoke test timed out.'
+            }
+            if ($process.ExitCode -ne 0) { throw "Native EXE failed with $($process.ExitCode)" }
+            $evidence = Join-Path $proof 'smoke-proof.json'
+            if (-not (Test-Path -LiteralPath $evidence)) { throw 'Native smoke proof file missing.' }
+            $result = Get-Content -LiteralPath $evidence -Raw | ConvertFrom-Json
+            foreach ($property in @('nativeWindow','shellLayout','embeddedInterface','bundledPython','bundledHub','pluginInstall','setupGuide','authentication','persistence','remoteView','remoteDisconnectKeepsServer','versionIdentity','remoteSignInPolicy')) {
+              if ($result.$property -ne $true) { throw "Native proof missing: $property" }
+            }
+            Write-Host 'PASS: all exact source native EXE smoke checks completed'
+          } finally {
+            $env:PATH = $previousPath
+            if ($process -and -not $process.HasExited) { $process.Kill($true) }
+          }
