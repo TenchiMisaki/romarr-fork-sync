@@ -15,6 +15,8 @@ on:
       - tests/test_candidate_artifact.py
       - scripts/promotion_gate.py
       - tests/test_promotion_gate.py
+      - scripts/notification_policy.py
+      - tests/test_notification_policy.py
       - .github/workflows/merge-v2-policy.yml
   workflow_dispatch:
 
