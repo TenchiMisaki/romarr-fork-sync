@@ -55,6 +55,15 @@ def ref(workspace, name):
     return value
 
 
+def require_supported_staging_disposition(disposition):
+    """Block fast-forward states before testing a stale fork-only tree."""
+    if disposition == "fast-forward-only":
+        raise CandidateBlocked(
+            "Fast-forward-only source state is unsupported by merge-candidate "
+            "validation; no candidate was tested"
+        )
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--workspace", required=True, type=Path)
@@ -204,10 +213,7 @@ def main():
         disposition = "fast-forward-only"
     else:
         disposition = "merge-candidate"
-    if disposition == "fast-forward-only":
-        # The existing fast-forward-only scheduler owns this transition.
-        # This isolated two-parent merge validator cannot attest a fast-forward.
-        raise CandidateBlocked("Fast-forward-only source state is unsupported by the merge-candidate staging workflow; no candidate was tested")
+    require_supported_staging_disposition(disposition)
     git(workspace, "checkout", "--detach", "--quiet", fork)
     candidate = fork
     if disposition == "merge-candidate":
