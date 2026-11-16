@@ -96,10 +96,18 @@ def main():
                 isinstance(item, dict) and item.get("File") in expected
                 for item in findings
             )
+            observed = {
+                item.get("File") for item in findings
+                if isinstance(item, dict) and isinstance(item.get("File"), str)
+            }
+            missing_suffixes = Counter(
+                (Path(path).suffix.lower()[:16] or "<none>")
+                for path in expected if path not in observed
+            )
             print("SANITIZED SCANNER SUMMARY: expected_aliases=%d findings=%d "
-                  "matching_paths=%d exact_canaries=%d rule_counts=%s" % (
+                  "matching_paths=%d exact_canaries=%d rule_counts=%s missing_suffixes=%s" % (
                       len(expected), len(findings), matching_paths, canaries,
-                      sorted(counters.items())))
+                      sorted(counters.items()), sorted(missing_suffixes.items())))
         sys.exit(2)
     print("PASS: trusted scanner inspected all %d outgoing Git blobs; no unapproved findings" % count)
 
