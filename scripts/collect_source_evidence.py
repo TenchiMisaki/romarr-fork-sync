@@ -28,6 +28,13 @@ USER_AGENT = "romarr-private-source-evidence-readonly"
 MAX_RESPONSE = 1024 * 1024
 
 
+class RejectRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects before an untrusted destination is contacted."""
+
+    def redirect_request(self, req, fp, code, msg, hdrs, newurl):
+        raise SourceEvidenceBlocked("REST redirect refused")
+
+
 def git_env():
     # Ignore inherited repository, object-store, config and credential overrides.
     return {
@@ -89,7 +96,10 @@ def github_json(path):
         method="GET",
     )
     try:
-        with urllib.request.urlopen(request, timeout=20) as response:
+        # A final-URL check alone cannot detect a redirect chain that
+        # leaves and subsequently returns to the original API endpoint.
+        opener = urllib.request.build_opener(RejectRedirect())
+        with opener.open(request, timeout=20) as response:
             if response.status != 200 or response.geturl() != API + path:
                 raise SourceEvidenceBlocked("Unexpected API response/redirect")
             payload = response.read(MAX_RESPONSE + 1)
