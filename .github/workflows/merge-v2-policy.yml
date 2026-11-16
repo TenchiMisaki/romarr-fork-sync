@@ -27,6 +27,8 @@ on:
       - tests/test_publisher_transaction.py
       - scripts/acceptance_receipts.py
       - tests/test_acceptance_receipts.py
+      - scripts/read_acceptance_receipt.py
+      - tests/test_read_acceptance_receipt.py
       - .github/workflows/merge-v2-policy.yml
   workflow_dispatch:
 
