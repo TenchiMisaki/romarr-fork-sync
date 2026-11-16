@@ -28,7 +28,7 @@ def fingerprint(event):
         if not isinstance(value, str) or not SHA.fullmatch(value):
             raise NotificationBlocked("Invalid exact source SHA")
     outcome = event.get("outcome")
-    if outcome not in FAILURES | SUCCESSES:
+    if not isinstance(outcome, str) or outcome not in FAILURES | SUCCESSES:
         raise NotificationBlocked("Unknown outcome")
     message = "|".join((event["repository"], event["fork_sha"],
                         event["upstream_sha"], outcome))
