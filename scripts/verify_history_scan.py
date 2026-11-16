@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""Fail closed unless the trusted scanner demonstrably inspected every blob.
+
+The exporter appends a unique synthetic canary to each raw blob. A hidden MIME
+or archive skip therefore produces a missing finding instead of a false PASS.
+Only the exact expected canary findings are accepted; real leaks always block.
+"""
+import argparse
+import json
+from pathlib import Path
+import re
+import sys
+
+SHA = re.compile(r"[0-9a-f]{40}\Z")
+
+
+def verify(inventory, findings, scanner_exit):
+    if not isinstance(inventory, dict) or not isinstance(inventory.get("blobs"), list):
+        raise ValueError("Missing trusted blob inventory")
+    expected = {}
+    for row in inventory["blobs"]:
+        if not isinstance(row, dict) or not isinstance(row.get("oid"), str) or not SHA.fullmatch(row["oid"]):
+            raise ValueError("Malformed trusted blob identity")
+        if type(row.get("line")) is not int or row["line"] < 2:
+            raise ValueError("Invalid expected canary line")
+        path = "/source/" + row["oid"] + ".txt"
+        if path in expected:
+            raise ValueError("Duplicate trusted blob")
+        expected[path] = row["line"]
+    if not expected:
+        if scanner_exit != 0 or findings not in (None, []):
+            raise ValueError("Empty history scanner result contradicts zero-blob inventory")
+        return 0
+    if scanner_exit != 1 or not isinstance(findings, list) or len(findings) != len(expected):
+        raise ValueError("Scanner exit/findings do not cover every outgoing blob")
+    found = set()
+    for finding in findings:
+        if not isinstance(finding, dict):
+            raise ValueError("Malformed scanner finding")
+        path = finding.get("File")
+        if (path not in expected or path in found
+                or finding.get("RuleID") != "github-pat"
+                or type(finding.get("StartLine")) is not int
+                or finding["StartLine"] != expected[path]):
+            raise ValueError("Unexpected real finding or missing per-blob canary")
+        found.add(path)
+    if found != set(expected):
+        raise ValueError("Incomplete per-blob scan coverage")
+    return len(expected)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--inventory", required=True, type=Path)
+    parser.add_argument("--report", required=True, type=Path)
+    parser.add_argument("--scanner-exit", required=True, type=int)
+    args = parser.parse_args()
+    try:
+        inventory = json.loads(args.inventory.read_text(encoding="utf-8"))
+        findings = json.loads(args.report.read_text(encoding="utf-8")) if args.report.exists() else None
+        count = verify(inventory, findings, args.scanner_exit)
+    except (OSError, ValueError, json.JSONDecodeError) as error:
+        print("BLOCKED: historical scanner coverage/adjudication: " + type(error).__name__)
+        sys.exit(2)
+    print("PASS: trusted scanner inspected all %d outgoing Git blobs; no unapproved findings" % count)
+
+
+if __name__ == "__main__":
+    main()
