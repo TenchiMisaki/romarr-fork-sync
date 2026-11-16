@@ -42,7 +42,7 @@ def decide(event, previous, now_epoch):
     matching fingerprint and bounded elapsed interval. Unverified state
     *never* establishes delivery or justifies suppression.
     """
-    if not isinstance(now_epoch, int) or now_epoch < 0:
+    if type(now_epoch) is not int or now_epoch < 0:
         raise NotificationBlocked("Invalid current UTC epoch")
     token = fingerprint(event)
     outcome = event["outcome"]
@@ -56,10 +56,47 @@ def decide(event, previous, now_epoch):
     if not previous:
         return {"action": "ALERT", "fingerprint": token}
     last = previous.get("alert_epoch")
-    age = now_epoch - last if isinstance(last, int) else None
+    age = now_epoch - last if type(last) is int else None
     if (previous.get("fingerprint") == token and
             previous.get("last_outcome") == outcome and
             previous.get("alert_delivered") is True and
             age is not None and 0 <= age < MAX_SILENCE):
         return {"action": "SUPPRESS_REPEAT", "fingerprint": token}
     return {"action": "ALERT", "fingerprint": token}
+
+
+def receipt_transition(event, previous, decision, now_epoch, delivery_confirmed):
+    """Return next state after a real alert/recovery delivery attempt.
+
+    Caller must atomically persist returned state only when it is authoritative.
+    An unsuccessful delivery never produces a suppression receipt. Pure logic;
+    does not send messages, write files, or assert that delivery happened.
+    """
+    expected = decide(event, previous, now_epoch)
+    if not isinstance(decision, dict) or decision != expected:
+        raise NotificationBlocked("Decision does not match fresh event/state")
+    if type(delivery_confirmed) is not bool:
+        raise NotificationBlocked("Delivery result must be explicit boolean")
+    action = decision["action"]
+    if action in ("ALERT", "RECOVERY"):
+        if not delivery_confirmed:
+            # Return prior state unchanged: the next invocation must retry.
+            return dict(previous) if previous is not None else None
+        return {
+            "fingerprint": decision["fingerprint"],
+            "last_outcome": event["outcome"],
+            "alert_delivered": action == "ALERT",
+            "alert_epoch": now_epoch,
+        }
+    if delivery_confirmed:
+        raise NotificationBlocked("No email should be recorded for a no-send decision")
+    if action == "NO_ALERT":
+        # Clear a prior failure upon successful routine operation.
+        return {"fingerprint": decision["fingerprint"],
+                "last_outcome": event["outcome"],
+                "alert_delivered": False, "alert_epoch": now_epoch}
+    if action == "SUPPRESS_REPEAT":
+        if previous is None:
+            raise NotificationBlocked("Cannot suppress without prior delivery")
+        return dict(previous)
+    raise NotificationBlocked("Unknown transition action")
