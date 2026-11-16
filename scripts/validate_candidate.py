@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""Build a disposable ROMarr merge candidate; never push or modify a real checkout.
+
+Runs only in an unprivileged GitHub-hosted runner. No credential, deployment,
+production filesystem, or protected branch is needed.
+"""
+import argparse
+import datetime as dt
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+
+UPSTREAM_URL = "https://github.com/BlizzHacker/romarr.git"
+FORK_URL = "https://github.com/TenchiMisaki/romarr.git"
+SHA = re.compile(r"^[0-9a-f]{40}$")
+START = time.monotonic()
+
+
+class CandidateBlocked(RuntimeError):
+    """Unexpected source identity, conflict, or unsafe local state."""
+
+
+def run(*args, cwd=None, timeout=180, allow_failure=False):
+    env = os.environ.copy()
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["GIT_NO_REPLACE_OBJECTS"] = "1"
+    result = subprocess.run(
+        list(args), cwd=cwd, env=env, text=True,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        timeout=timeout, check=False,
+    )
+    if result.returncode and not allow_failure:
+        # Do not print remote command stderr; it may contain sensitive data.
+        raise CandidateBlocked(f"Read-only candidate command failed: {args[0]} ({result.returncode})")
+    return result
+
+
+def git(workspace, *args, timeout=180, allow_failure=False):
+    return run("git", *args, cwd=workspace, timeout=timeout, allow_failure=allow_failure)
+
+
+def ref(workspace, name):
+    value = git(workspace, "rev-parse", "--verify", name).stdout.strip()
+    if not SHA.fullmatch(value):
+        raise CandidateBlocked("Invalid pinned Git ref")
+    return value
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--workspace", required=True, type=Path)
+    parser.add_argument("--manifest", required=True, type=Path)
+    args = parser.parse_args()
+    workspace = args.workspace.resolve()
+    manifest = args.manifest.resolve()
+    print("================ PREFLIGHT CHECK ================", flush=True)
+    print("Script: scripts/validate_candidate.py", flush=True)
+    print(f"Local start: {dt.datetime.now().astimezone().isoformat(timespec='seconds')}", flush=True)
+    print(f"Expected runner: GitHub Actions isolated Ubuntu job", flush=True)
+    print(f"Detected runner: {os.getenv('RUNNER_OS', '<unset>')} / {os.getenv('GITHUB_REPOSITORY', '<unset>')}", flush=True)
+    print("Upstream: BlizzHacker/romarr:main; fork: TenchiMisaki/romarr:main", flush=True)
+    print(f"Target workspace: {workspace}", flush=True)
+    if os.getenv("GITHUB_REPOSITORY") != "TenchiMisaki/romarr-fork-sync" or os.getenv("RUNNER_OS") != "Linux":
+        raise CandidateBlocked("Wrong controller/runner context")
+    if workspace.exists():
+        raise CandidateBlocked("Workspace already exists; refuse overwrite")
+    if manifest.exists():
+        raise CandidateBlocked("Manifest already exists; refuse overwrite")
+    if not workspace.parent.is_dir() or not manifest.parent.is_dir():
+        raise CandidateBlocked("Parent directory missing")
+    run("git", "clone", "--quiet", "--no-tags", "--single-branch", "--branch", "main",
+        "--origin", "fork", FORK_URL, str(workspace), timeout=240)
+    if git(workspace, "remote", "get-url", "fork").stdout.strip() != FORK_URL:
+        raise CandidateBlocked("Fork origin identity mismatch")
+    git(workspace, "remote", "add", "upstream", UPSTREAM_URL)
+    if git(workspace, "remote", "get-url", "upstream").stdout.strip() != UPSTREAM_URL:
+        raise CandidateBlocked("Upstream remote identity mismatch")
+    git(workspace, "fetch", "--quiet", "--no-tags", "upstream", "main", timeout=240)
+    fork = ref(workspace, "refs/remotes/fork/main")
+    upstream = ref(workspace, "FETCH_HEAD")
+    fork_live = git(workspace, "ls-remote", "--heads", "fork", "main").stdout.split()[0]
+    upstream_live = git(workspace, "ls-remote", "--heads", "upstream", "main").stdout.split()[0]
+    if fork_live != fork or upstream_live != upstream:
+        raise CandidateBlocked("Remote main moved during fetch; retry in a new run")
+    base = git(workspace, "merge-base", fork, upstream).stdout.strip()
+    if not SHA.fullmatch(base):
+        raise CandidateBlocked("Merge-base invalid")
+    if fork == upstream:
+        disposition = "identical"
+    elif base == upstream:
+        disposition = "ahead-noop"
+    elif base == fork:
+        disposition = "fast-forward-only"
+    else:
+        disposition = "merge-candidate"
+    git(workspace, "checkout", "--detach", "--quiet", fork)
+    candidate = fork
+    if disposition == "merge-candidate":
+        # All repository content is untrusted. No credentials enter this job.
+        outcome = git(
+            workspace, "-c", "user.name=ROMarr Sync Validation",
+            "-c", "user.email=sync-validation@users.noreply.github.com",
+            "-c", "core.hooksPath=/dev/null",
+            "merge", "--no-ff", "--no-edit", upstream, timeout=240, allow_failure=True,
+        )
+        if outcome.returncode:
+            raise CandidateBlocked("Actual merge conflict or merge operation failed")
+        candidate = ref(workspace, "HEAD")
+        parents = git(workspace, "rev-list", "--parents", "-n", "1", "HEAD").stdout.strip().split()
+        if parents != [candidate, fork, upstream]:
+            raise CandidateBlocked("Candidate does not contain exact two expected parents")
+        if git(workspace, "status", "--porcelain").stdout.strip():
+            raise CandidateBlocked("Candidate checkout not clean after merge")
+    info = {
+        "disposition": disposition, "upstream_sha": upstream, "fork_sha": fork,
+        "merge_base_sha": base, "candidate_sha": candidate,
+        "candidate_tree_sha": ref(workspace, "HEAD^{tree}"),
+        "remote_write": False, "promotion_authorized": False,
+        "privacy_review": "NOT TESTED", "scanner": "NOT TESTED",
+        "combined_native": "NOT TESTED", "docker_images": "NOT TESTED",
+        "windows_native": "NOT TESTED",
+    }
+    manifest.write_text(json.dumps(info, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    print(f"Disposition: {disposition}", flush=True)
+    print(f"Upstream: {upstream}; fork: {fork}; merge base: {base}", flush=True)
+    print(f"Candidate: {candidate}; tree: {info['candidate_tree_sha']}", flush=True)
+    print("PASS: isolated Git candidate prepared; no remote writes", flush=True)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (CandidateBlocked, subprocess.TimeoutExpired, OSError) as error:
+        message = str(error) if isinstance(error, CandidateBlocked) else type(error).__name__
+        print(f"BLOCKED: {message}", flush=True)
+        sys.exit(2)
+    finally:
+        print("================ DIAGNOSTIC FINISH ================", flush=True)
+        print(f"Local finish: {dt.datetime.now().astimezone().isoformat(timespec='seconds')}", flush=True)
+        print(f"Elapsed: {time.monotonic() - START:.1f}s", flush=True)
