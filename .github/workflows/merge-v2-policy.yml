@@ -38,7 +38,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: romarr-sync-v2-${{ github.event.pull_request.number || github.ref }}
+  # Draft PR updates cannot cancel an independent review-ready full acceptance.
+  # A newer review-ready commit still cancels obsolete acceptance for its PR.
+  group: romarr-sync-v2-${{ github.event.pull_request.number || github.ref }}-${{ github.event.pull_request.draft == true && 'draft' || 'acceptance' }}
   cancel-in-progress: true
 
 jobs:
