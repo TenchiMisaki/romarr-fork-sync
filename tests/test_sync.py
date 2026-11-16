@@ -40,10 +40,15 @@ class ClassificationTests(unittest.TestCase):
             classify(A, B, comparison("ahead", True, 0, A, A))
 
     def test_verified_divergence_is_expected_no_write(self):
-        self.assertEqual(classify(A, B, comparison("diverged", 1, 2)), "diverged-noop")
+        self.assertEqual(classify(A, B, comparison("diverged", 1, 2, A, "c" * 40)), "diverged-noop")
 
     def test_diverged_invalid_merge_base_is_blocked(self):
         for common in (None, "bad", True):
+            with self.subTest(common=common), self.assertRaises(SyncBlocked):
+                classify(A, B, comparison("diverged", 1, 2, A, common))
+
+    def test_diverged_merge_base_equal_to_either_tip_is_blocked(self):
+        for common in (A, B):
             with self.subTest(common=common), self.assertRaises(SyncBlocked):
                 classify(A, B, comparison("diverged", 1, 2, A, common))
 
