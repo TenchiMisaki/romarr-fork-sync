@@ -20,6 +20,24 @@ MAX_ALIASES = 10000
 MAX_COMMITS = 1000
 MAX_PATH_BYTES = 1024
 
+# Precisely the five path-restricted rules in the pinned Gitleaks v8.30.1
+# default config (Git blob 256f64790ea6d954f0041024be2938089ae1e7a7).
+# The SHA-named raw scan already checks every outgoing blob independently.
+# This second pass requires coverage only for paths that can activate rules
+# the raw OID.txt scan cannot. Update this inventory when upgrading the
+# pinned scanner image/configuration; do not silently broaden exclusions.
+PATH_RESTRICTED_RULES = {
+    "freemius-secret-key": re.compile(r"\.php$", re.IGNORECASE),
+    "hashicorp-tf-password": re.compile(r"\.(?:tf|hcl)$", re.IGNORECASE),
+    "kubernetes-secret-yaml": re.compile(r"\.ya?ml$", re.IGNORECASE),
+    "nuget-config-password": re.compile(r"nuget\.config$", re.IGNORECASE),
+    "pkcs12-file": re.compile(r"(?:^|/)[^/]+\.p(?:12|fx)$", re.IGNORECASE),
+}
+
+
+def has_path_restricted_rule(path):
+    return any(pattern.search(path) for pattern in PATH_RESTRICTED_RULES.values())
+
 
 def checked_path(raw):
     if not raw or len(raw) > MAX_PATH_BYTES:
@@ -46,6 +64,7 @@ def historical_aliases(source, base, head, known):
             not SHA.fullmatch(commit) for commit in commits):
         raise ValueError("Invalid outgoing commit traversal")
     aliases = set()
+    observed = set()
     for commit in commits:
         entries = subprocess.run(
             ["git", "--no-replace-objects", "ls-tree", "-r", "-z", "--full-tree", commit],
@@ -66,11 +85,16 @@ def historical_aliases(source, base, head, known):
             if oid not in known:
                 continue
             path = checked_path(raw_path)
-            aliases.add((oid, path))
-            if len(aliases) > MAX_ALIASES:
-                raise ValueError("Historical path alias count exceeds safe limit")
-    if {oid for oid, _ in aliases} != known:
-        raise ValueError("Historical path coverage is incomplete")
+            observed.add(oid)
+            if has_path_restricted_rule(path):
+                aliases.add((oid, path))
+                if len(aliases) > MAX_ALIASES:
+                    raise ValueError("Historical path alias count exceeds safe limit")
+    # Every raw blob must still appear in a checked historical Git tree.
+    # Only the subset eligible for a filename-dependent default rule needs
+    # path-aware rescanning; the strict raw scan covers all other contents.
+    if observed != known:
+        raise ValueError("Historical Git tree coverage is incomplete")
     return sorted(aliases)
 
 
@@ -114,7 +138,7 @@ def export_paths(source, base, head, raw_dir, raw_manifest, dest, manifest):
     with manifest.open("x", encoding="utf-8") as stream:
         json.dump({"head": head, "blobs": inventory}, stream, sort_keys=True)
         stream.write("\n")
-    print("PASS: exported %d original-path aliases for %d raw outgoing blobs" % (
+    print("PASS: exported %d path-rule-eligible aliases from %d raw outgoing blobs" % (
         len(inventory), len(known)))
     print("No source filenames or blob contents were logged")
 
