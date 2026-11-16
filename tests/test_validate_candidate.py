@@ -30,6 +30,13 @@ def response(repository, sha):
 
 
 class CandidateEntryPointTests(unittest.TestCase):
+    def test_fast_forward_state_is_explicitly_unsupported(self):
+        with self.assertRaisesRegex(candidate.CandidateBlocked, "unsupported"):
+            candidate.require_supported_staging_disposition("fast-forward-only")
+
+    def test_two_parent_candidate_remains_supported(self):
+        candidate.require_supported_staging_disposition("merge-candidate")
+
     def test_fork_git_rest_mismatch_blocks_before_merge_or_manifest(self):
         with tempfile.TemporaryDirectory() as root:
             workspace = Path(root) / "candidate"
