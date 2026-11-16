@@ -67,8 +67,16 @@ def validate_fetched_run_snapshot(run, jobs, expected_controller_sha, pr_number=
             raise AcceptanceReceiptBlocked("Missing or duplicate job ID")
         if job.get("run_id") != run_id:
             raise AcceptanceReceiptBlocked("Job belongs to a different run")
-        if "run_attempt" in job and job["run_attempt"] != attempt:
+        if job.get("run_attempt") != attempt:
             raise AcceptanceReceiptBlocked("Job belongs to a different run attempt")
+        if job.get("head_sha") != expected_controller_sha:
+            raise AcceptanceReceiptBlocked("Job belongs to a different controller head")
+        expected_run_url = f"https://api.github.com/repos/{REPOSITORY}/actions/runs/{run_id}"
+        if job.get("run_url") != expected_run_url:
+            raise AcceptanceReceiptBlocked("Job run URL identity mismatch")
+        expected_check_url = f"https://api.github.com/repos/{REPOSITORY}/check-runs/{job_id}"
+        if job.get("check_run_url") != expected_check_url:
+            raise AcceptanceReceiptBlocked("Job check-run URL identity mismatch")
         if job.get("status") != "completed" or job.get("conclusion") != "success":
             raise AcceptanceReceiptBlocked("Failed, pending or skipped required job")
         steps = job.get("steps")
