@@ -74,6 +74,16 @@ class ReadonlyFastForwardInventoryTests(unittest.TestCase):
         )
         self.assertGreaterEqual(len(blobs), 1)
 
+
+    def test_preexisting_sensitive_path_deletion_blocks_inventory(self):
+        self.write(".env", "synthetic=not_a_credential\\n")
+        self.before = self.commit("sensitive file already in fork history")
+        (self.repo / ".env").unlink()
+        self.write("docs/note.md", "otherwise safe outgoing note\\n")
+        head = self.commit("delete restricted baseline path")
+        with self.assertRaisesRegex(HistoryGateBlocked, "PreflightBlocked"):
+            inventory(self.repo, self.before, head)
+
     def test_non_ancestor_fork_tip_is_rejected(self):
         self.git("checkout", "-qb", "side", self.before)
         self.write("side.txt", "side branch\n")
