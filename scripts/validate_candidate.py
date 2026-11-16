@@ -64,6 +64,24 @@ def ref(workspace, name):
     return value
 
 
+def read_exact_remote_main(workspace, remote):
+    """Read exactly refs/heads/main, never a similarly suffixed backup branch."""
+    if remote not in ("fork", "upstream"):
+        raise CandidateBlocked("Unexpected source remote identity")
+    result = git(
+        workspace, "ls-remote", "--exit-code", "--heads",
+        remote, "refs/heads/main",
+    )
+    lines = result.stdout.splitlines()
+    if len(lines) != 1:
+        raise CandidateBlocked("Remote exact main ref count is not one")
+    parts = lines[0].split("\t")
+    if (len(parts) != 2 or not SHA.fullmatch(parts[0])
+            or parts[1] != "refs/heads/main"):
+        raise CandidateBlocked("Remote exact main ref identity invalid")
+    return parts[0]
+
+
 def require_supported_staging_disposition(disposition):
     """Block fast-forward states before testing a stale fork-only tree."""
     if disposition == "fast-forward-only":
@@ -106,13 +124,8 @@ def main():
     # a fetch can lag a fresh ls-remote observation; fetch by observed object ID.
     # Two consecutive observations are required, with three bounded attempts.
     for attempt in range(1, 4):
-        fork_observed = git(workspace, "ls-remote", "--heads", "fork", "main").stdout.split()
-        upstream_observed = git(workspace, "ls-remote", "--heads", "upstream", "main").stdout.split()
-        if not fork_observed or not upstream_observed:
-            raise CandidateBlocked("Remote main ref unavailable")
-        fork_want, upstream_want = fork_observed[0], upstream_observed[0]
-        if not SHA.fullmatch(fork_want) or not SHA.fullmatch(upstream_want):
-            raise CandidateBlocked("Remote returned invalid SHA")
+        fork_want = read_exact_remote_main(workspace, "fork")
+        upstream_want = read_exact_remote_main(workspace, "upstream")
         # These fetch operations are read-only; a changed tip requires an
         # entirely new candidate, never an update of a previously tested one.
         git(workspace, "fetch", "--quiet", "--no-tags", "fork", fork_want, timeout=240)
@@ -123,11 +136,8 @@ def main():
             raise CandidateBlocked("Exact-object fetch did not match requested SHA")
         stable = True
         for stability_pass in range(1, 3):
-            fork_check = git(workspace, "ls-remote", "--heads", "fork", "main").stdout.split()
-            upstream_check = git(workspace, "ls-remote", "--heads", "upstream", "main").stdout.split()
-            if not fork_check or not upstream_check:
-                raise CandidateBlocked("Remote main unavailable during stability check")
-            fork_live, upstream_live = fork_check[0], upstream_check[0]
+            fork_live = read_exact_remote_main(workspace, "fork")
+            upstream_live = read_exact_remote_main(workspace, "upstream")
             if fork_live != fork or upstream_live != upstream:
                 stable = False
                 print(
