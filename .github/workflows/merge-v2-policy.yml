@@ -15,6 +15,7 @@ on:
       - scripts/adjudicate_scan.py
       - tests/test_adjudicate_scan.py
       - scripts/package_candidate.py
+      - scripts/materialize_history_blobs.py
       - ci/Dockerfile.candidate-tests
       - ci/gitleaks-trusted.toml
       - ci/pytest_git_shape_adapter.py
@@ -37,6 +38,7 @@ on:
       - tests/test_branch_rules_readback.py
       - tests/test_workflow_security_boundary.py
       - tests/test_scanner_security.py
+      - tests/test_history_blob_export.py
       - .github/workflows/merge-v2-policy.yml
   workflow_dispatch:
 
@@ -171,21 +173,38 @@ jobs:
             --source "$RUNNER_TEMP/romarr-v2-candidate" \
             --report "$RUNNER_TEMP/romarr-v2-scanner-private/findings.json" \
             --scanner-exit "$scan_exit"
-      - name: Scan outgoing Git history (exact merge-base through candidate)
+      - name: Scan all newly reachable historical Git blobs including deleted files
         shell: bash
         run: |
           set -euo pipefail
           BASE_SHA="$(python3 -c 'import json,os;print(json.load(open(os.environ["RUNNER_TEMP"]+"/romarr-v2-manifest.json"))["merge_base_sha"])')"
-          if [[ ! "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-            echo 'BLOCKED: invalid merge-base SHA'
-            exit 2
-          fi
+          CANDIDATE_SHA="${{ steps.pin.outputs.candidate_sha }}"
+          BLOBS="$RUNNER_TEMP/romarr-v2-history-blobs"
+          PRIVATE="$RUNNER_TEMP/romarr-v2-history-private"
+          mkdir -p "$PRIVATE"
+          trap 'rm -rf -- "$BLOBS" "$PRIVATE"' EXIT
+          python3 scripts/materialize_history_blobs.py \
+            --source "$RUNNER_TEMP/romarr-v2-candidate" \
+            --base "$BASE_SHA" --head "$CANDIDATE_SHA" --dest "$BLOBS"
+          # Analyze each raw Git blob outside its checkout. Git diff attributes,
+          # merge display modes, tip deletions and untrusted inline allow comments
+          # cannot hide any reachable new blob from this scan.
+          set +e
           docker run --rm --network none --read-only \
-            -v "$RUNNER_TEMP/romarr-v2-candidate:/source:ro" \
+            -v "$BLOBS:/source:ro" \
+            -v "$PRIVATE:/report" \
             -v "$RUNNER_TEMP/romarr-v2-scanner-trusted:/trusted:ro" \
             ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:b109bc5f8f76a38196a3e413704fc5b9e3c32360bce4e4b603bd6f45b3721dbb \
-            git --redact --config /trusted/config.toml --gitleaks-ignore-path /trusted \
-            --ignore-gitleaks-allow --log-opts="--all --diff-merges=separate $BASE_SHA..HEAD" /source
+            dir --redact --config /trusted/config.toml --gitleaks-ignore-path /trusted \
+            --ignore-gitleaks-allow --report-format json --report-path /report/findings.json /source \
+            > "$PRIVATE/scan.log" 2>&1
+          scan_exit="$?"
+          set -e
+          if [[ "$scan_exit" -ne 0 ]]; then
+            echo "BLOCKED: outgoing Git history blob scan failed (scanner exit $scan_exit)"
+            exit 2
+          fi
+          echo 'PASS: complete newly reachable blob content scan; private report removed'
       - name: Run candidate Python tests without controller checkout or credentials
         shell: bash
         run: |
