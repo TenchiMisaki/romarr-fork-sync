@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Adjudicate only byte-identical, previously public TOTP test fixtures.
+"""Adjudicate only byte-identical, approved public test fixtures.
 
 Never suppress arbitrary paths, changed source blobs, changed line numbers, or
 unrecognized scan rules. Scanner reports remain private and are never uploaded.
@@ -13,30 +13,59 @@ import sys
 PUBLIC_FIXTURE_PATH = "tests/test_totp.py"
 PUBLIC_FIXTURE_BLOB = "8c6724d5ed3be5e3687a22cbc6aca533d435b96e"
 ALLOWED = {("generic-api-key", 23), ("generic-api-key", 50)}
+SOUNDTRACK_PATH = "tests/soundtracks_support.py"
+SOUNDTRACK_BLOB = "be5413a930121e137664633f64ddcbf482deccf9"
 
 
-def evaluate(findings, fixture_blob):
-    """Return (accepted, reason) without inspecting or printing secret values."""
+def evaluate(findings, fixture_blob, soundtrack_blob=None):
+    """Accept only approved exact public fixtures with independently hashed blobs."""
     if findings == []:
         return True, "no scanner findings"
-    if not isinstance(findings, list) or len(findings) != 2:
+    if not isinstance(findings, list) or len(findings) not in (2, 3):
         return False, "unexpected finding count"
     if fixture_blob != PUBLIC_FIXTURE_BLOB:
         return False, "public test fixture blob differs"
+    expected = {(PUBLIC_FIXTURE_PATH, rule, line) for rule, line in ALLOWED}
+    if len(findings) == 3:
+        if soundtrack_blob != SOUNDTRACK_BLOB:
+            return False, "approved soundtrack fixture blob differs or is unverified"
+        expected.add((SOUNDTRACK_PATH, "generic-api-key", 18))
     found = set()
     for item in findings:
         if not isinstance(item, dict):
             return False, "invalid scanner record"
-        location = str(item.get("File", ""))
-        if location not in ("/source/" + PUBLIC_FIXTURE_PATH, PUBLIC_FIXTURE_PATH):
-            return False, "finding outside exact public test fixture"
-        entry = (item.get("RuleID"), item.get("StartLine"))
-        if entry not in ALLOWED or entry in found:
-            return False, "unexpected rule, line, or duplicate"
+        location = item.get("File")
+        if not isinstance(location, str):
+            return False, "invalid scanner location"
+        if location.startswith("/source/"):
+            location = location[len("/source/"):]
+        line = item.get("StartLine")
+        rule = item.get("RuleID")
+        if type(line) is not int or not isinstance(rule, str):
+            return False, "invalid scanner rule or line"
+        entry = (location, rule, line)
+        if entry not in expected or entry in found:
+            return False, "unexpected path, rule, line, or duplicate"
+        if location == SOUNDTRACK_PATH and (
+                type(item.get("EndLine")) is not int or item["EndLine"] != 18):
+            return False, "unexpected soundtrack finding extent"
         found.add(entry)
-    if found != ALLOWED:
+    if found != expected:
         return False, "missing approved fixture finding"
-    return True, "two exact known public RFC TOTP test fixtures only"
+    return True, "exact approved public test fixtures only"
+
+
+def fixture_blob(source, relative_path):
+    """Hash the actual regular source fixture without candidate Git filters."""
+    fixture = source / relative_path
+    if (not fixture.is_file() or fixture.is_symlink()
+            or fixture.parent.is_symlink() or source.is_symlink()):
+        raise ValueError("Required public test fixture missing or symlinked")
+    result = subprocess.run(
+        ["git", "hash-object", "--no-filters", "--", str(fixture)], check=True,
+        capture_output=True, text=True, timeout=15,
+    )
+    return result.stdout.strip()
 
 
 def main():
@@ -53,20 +82,19 @@ def main():
     if not args.report.is_file():
         raise ValueError("Scanner report missing")
     findings = json.loads(args.report.read_text(encoding="utf-8"))
-    fixture = args.source / PUBLIC_FIXTURE_PATH
-    if not fixture.is_file() or fixture.is_symlink():
-        raise ValueError("Required public test fixture missing or symlinked")
-    result = subprocess.run(
-        ["git", "hash-object", "--", str(fixture)], check=True,
-        capture_output=True, text=True, timeout=15,
-    )
-    accepted, reason = evaluate(findings, result.stdout.strip())
+    totp_blob = fixture_blob(args.source, PUBLIC_FIXTURE_PATH)
+    soundtrack_blob = None
+    if isinstance(findings, list) and len(findings) == 3:
+        soundtrack_blob = fixture_blob(args.source, SOUNDTRACK_PATH)
+    accepted, reason = evaluate(findings, totp_blob, soundtrack_blob)
     if not accepted:
         raise ValueError("Security gate failed: " + reason)
     if args.scanner_exit == 0 and findings:
         raise ValueError("Scanner exit/report contradiction")
     print("PASS: " + reason + "; no other scanner findings")
-    print("Exact fixture Git blob: " + PUBLIC_FIXTURE_BLOB)
+    print("Exact TOTP fixture Git blob: " + PUBLIC_FIXTURE_BLOB)
+    if soundtrack_blob is not None:
+        print("Exact approved soundtrack fixture Git blob: " + SOUNDTRACK_BLOB)
     print("Scope: local Git working tree only; separate history scan still required")
 
 

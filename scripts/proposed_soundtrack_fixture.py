@@ -1,7 +1,8 @@
-"""Dormant exact-fixture proposal; not approved or wired into any workflow.
+"""Reviewed fixture model retained for regression and recovery continuity.
 
-This module has no CLI and grants no publication authority. Active adjudication
-continues to reject the additional soundtrack finding until separately approved.
+The owner approved this exact exception on November 17, 2026. Active wrappers
+independently hash source files and retain required per-blob scanner coverage.
+This model has no CLI and grants no publication or activation authority.
 """
 from scripts.adjudicate_scan import PUBLIC_FIXTURE_BLOB
 from scripts.verify_history_scan import verify
@@ -49,32 +50,8 @@ def evaluate_tree_proposal(findings, actual_blobs):
 
 
 def evaluate_raw_history_proposal(inventory, findings, scanner_exit):
-    """Preserve every per-blob canary while modeling one exact fixture finding."""
-    if (not isinstance(findings, list) or type(scanner_exit) is not int
-            or scanner_exit != 1):
-        return False
-    if (not isinstance(inventory, dict)
-            or not isinstance(inventory.get("blobs"), list)):
-        return False
-    if sum(isinstance(row, dict) and row.get("oid") == SOUNDTRACK_BLOB
-           for row in inventory["blobs"]) != 1:
-        return False
-    remaining = []
-    matched = 0
-    for record in findings:
-        if not isinstance(record, dict):
-            return False
-        if (record.get("File") == "/source/" + SOUNDTRACK_BLOB + ".txt"
-                and record.get("RuleID") == "generic-api-key"
-                and type(record.get("StartLine")) is int
-                and type(record.get("EndLine")) is int
-                and record["StartLine"] == record["EndLine"] == 18):
-            matched += 1
-        else:
-            remaining.append(record)
-    if matched != 1:
-        return False
+    """Check the approved active history policy without granting write authority."""
     try:
-        return verify(inventory, remaining, scanner_exit) == len(inventory["blobs"])
-    except (ValueError, TypeError):
+        return verify(inventory, findings, scanner_exit) == len(inventory["blobs"])
+    except (ValueError, TypeError, KeyError):
         return False

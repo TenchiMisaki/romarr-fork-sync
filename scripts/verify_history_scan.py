@@ -3,7 +3,7 @@
 
 The exporter appends a unique synthetic canary to each raw blob. A hidden MIME
 or archive skip therefore produces a missing finding instead of a false PASS.
-Only the exact expected canary findings are accepted; real leaks always block.
+All expected canaries remain mandatory. One owner-approved exact public synthetic\nsoundtrack fixture blob/rule/line is accepted; every other extra finding blocks.
 """
 import argparse
 import json
@@ -12,6 +12,8 @@ import re
 import sys
 
 SHA = re.compile(r"[0-9a-f]{40}\Z")
+
+APPROVED_SOUNDTRACK_BLOB = "be5413a930121e137664633f64ddcbf482deccf9"
 
 
 def verify(inventory, findings, scanner_exit):
@@ -41,20 +43,32 @@ def verify(inventory, findings, scanner_exit):
         if scanner_exit != 0 or findings not in (None, []):
             raise ValueError("Empty history scanner result contradicts zero-blob inventory")
         return 0
-    if scanner_exit != 1 or not isinstance(findings, list) or len(findings) != len(expected):
+    approved_path = "/source/" + APPROVED_SOUNDTRACK_BLOB + ".txt"
+    fixture_expected = approved_path in expected
+    required_count = len(expected) + int(fixture_expected)
+    if (type(scanner_exit) is not int or scanner_exit != 1
+            or not isinstance(findings, list) or len(findings) != required_count):
         raise ValueError("Scanner exit/findings do not cover every outgoing blob")
     found = set()
+    fixture_seen = False
     for finding in findings:
         if not isinstance(finding, dict):
             raise ValueError("Malformed scanner finding")
         path = finding.get("File")
+        if (fixture_expected and not fixture_seen and path == approved_path
+                and finding.get("RuleID") == "generic-api-key"
+                and type(finding.get("StartLine")) is int
+                and type(finding.get("EndLine")) is int
+                and finding["StartLine"] == finding["EndLine"] == 18):
+            fixture_seen = True
+            continue
         if (path not in expected or path in found
                 or finding.get("RuleID") != "github-pat"
                 or type(finding.get("StartLine")) is not int
                 or finding["StartLine"] != expected[path]):
             raise ValueError("Unexpected real finding or missing per-blob canary")
         found.add(path)
-    if found != set(expected):
+    if found != set(expected) or fixture_seen != fixture_expected:
         raise ValueError("Incomplete per-blob scan coverage")
     return len(expected)
 

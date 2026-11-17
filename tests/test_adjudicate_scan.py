@@ -36,7 +36,7 @@ class ScanAdjudicationTests(unittest.TestCase):
         self.assertFalse(evaluate({"File":"/source/tests/test_totp.py"}, PUBLIC_FIXTURE_BLOB)[0])
 
 
-# Proposed exception tests deliberately leave the active evaluator unchanged.
+# The retained fixture model and active gate require independently verified blobs.
 from copy import deepcopy
 from scripts.proposed_soundtrack_fixture import (
     EXPECTED_BLOBS, SOUNDTRACK_BLOB, SOUNDTRACK_PATH,
@@ -53,7 +53,7 @@ def proposed_findings():
 
 
 class DormantSoundtrackProposalTests(unittest.TestCase):
-    def test_active_gate_still_blocks_third_finding(self):
+    def test_active_gate_blocks_third_without_verified_soundtrack_blob(self):
         self.assertFalse(evaluate(proposed_findings(), PUBLIC_FIXTURE_BLOB)[0])
 
     def test_exact_tree_proposal(self):
@@ -147,6 +147,62 @@ class DormantSoundtrackProposalTests(unittest.TestCase):
         for bad_inventory in ({}, {"blobs": []}, {"blobs": [None]}):
             self.assertFalse(evaluate_raw_history_proposal(bad_inventory, records, 1))
         self.assertFalse(evaluate_raw_history_proposal(inventory, records[:-1], 1))
+
+
+class ApprovedSoundtrackWiringTests(unittest.TestCase):
+    def test_exact_three_require_both_source_blobs(self):
+        from scripts.adjudicate_scan import SOUNDTRACK_BLOB
+        self.assertTrue(evaluate(proposed_findings(), PUBLIC_FIXTURE_BLOB,
+                                 SOUNDTRACK_BLOB)[0])
+        for totp, soundtrack in ((PUBLIC_FIXTURE_BLOB, None),
+                                  (PUBLIC_FIXTURE_BLOB, "0" * 40),
+                                  ("0" * 40, SOUNDTRACK_BLOB)):
+            self.assertFalse(evaluate(proposed_findings(), totp, soundtrack)[0])
+
+    def test_changed_metadata_and_unapproved_fourth_block(self):
+        from scripts.adjudicate_scan import SOUNDTRACK_BLOB
+        for key, values in {
+            "File": ["/source/tests/../tests/soundtracks_support.py",
+                     "/source/romarr/auth.py", None],
+            "RuleID": ["github-pat", None, []],
+            "StartLine": [17, 19, "18", True],
+            "EndLine": [19, "18", True, None],
+        }.items():
+            for value in values:
+                with self.subTest(key=key, value=value):
+                    records = proposed_findings()
+                    records[-1][key] = value
+                    self.assertFalse(evaluate(records, PUBLIC_FIXTURE_BLOB,
+                                              SOUNDTRACK_BLOB)[0])
+        records = proposed_findings()
+        self.assertFalse(evaluate(records + [records[-1]], PUBLIC_FIXTURE_BLOB,
+                                  SOUNDTRACK_BLOB)[0])
+
+    def test_actual_fixture_hash_changes_when_bytes_change(self):
+        import hashlib
+        from pathlib import Path
+        import tempfile
+        from scripts.adjudicate_scan import fixture_blob
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "tests").mkdir()
+            target = root / "tests" / "soundtracks_support.py"
+            payload = b"synthetic public fixture bytes\n"
+            target.write_bytes(payload)
+            expected = hashlib.sha1(b"blob " + str(len(payload)).encode()
+                                    + bytes([0]) + payload).hexdigest()
+            self.assertEqual(fixture_blob(root, "tests/soundtracks_support.py"), expected)
+            target.write_bytes(payload + b"changed\n")
+            self.assertNotEqual(fixture_blob(root, "tests/soundtracks_support.py"), expected)
+
+    def test_missing_fixture_is_not_a_blob_match(self):
+        from pathlib import Path
+        import tempfile
+        from scripts.adjudicate_scan import fixture_blob
+        with tempfile.TemporaryDirectory() as folder:
+            with self.assertRaises(ValueError):
+                fixture_blob(Path(folder), "tests/soundtracks_support.py")
+
 
 if __name__ == "__main__":
     unittest.main()

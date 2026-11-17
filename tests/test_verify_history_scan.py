@@ -48,5 +48,44 @@ class VerifyHistoryScanTests(unittest.TestCase):
                 verify(bad, [CANARY], 1)
 
 
+
+class ApprovedSoundtrackHistoryTests(unittest.TestCase):
+    def fixture(self):
+        from verify_history_scan import APPROVED_SOUNDTRACK_BLOB
+        path = "/source/" + APPROVED_SOUNDTRACK_BLOB + ".txt"
+        inventory = {"blobs": [{"oid": APPROVED_SOUNDTRACK_BLOB, "line": 178},
+                                {"oid": OID, "line": 4}]}
+        records = [{"File": path, "RuleID": "github-pat", "StartLine": 178},
+                   CANARY,
+                   {"File": path, "RuleID": "generic-api-key",
+                    "StartLine": 18, "EndLine": 18}]
+        return inventory, records
+
+    def test_exact_fixture_does_not_replace_canary(self):
+        inventory, records = self.fixture()
+        self.assertEqual(verify(inventory, records, 1), 2)
+        for bad in (records[1:], records[:-1], records + [records[-1]]):
+            with self.assertRaises(ValueError):
+                verify(inventory, bad, 1)
+
+    def test_wrong_blob_rule_line_or_extent_blocks(self):
+        inventory, records = self.fixture()
+        for key, value in (("File", PATH), ("RuleID", "github-pat"),
+                           ("StartLine", 19), ("StartLine", True),
+                           ("EndLine", 19), ("EndLine", None)):
+            with self.subTest(key=key, value=value):
+                bad = records[:-1] + [{**records[-1], key: value}]
+                with self.assertRaises(ValueError):
+                    verify(inventory, bad, 1)
+
+    def test_other_secret_and_scanner_failure_block(self):
+        inventory, records = self.fixture()
+        with self.assertRaises(ValueError):
+            verify(inventory, records + [{**records[-1], "File": PATH}], 1)
+        for code in (0, 2, True):
+            with self.assertRaises(ValueError):
+                verify(inventory, records, code)
+
+
 if __name__ == "__main__":
     unittest.main()

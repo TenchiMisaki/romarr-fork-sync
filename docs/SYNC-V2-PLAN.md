@@ -1,5 +1,38 @@
 # Fork-main sync v2: staged implementation (historical)
 
+## November 17, 2026 — exact fixture exception approved; isolated wiring staged
+
+The owner explicitly approved the exact proposal after reviewing its public
+source identity, finding location and dormant implementation. This approval
+covers only `generic-api-key` at `tests/soundtracks_support.py:18`, Git blob
+`be5413a930121e137664633f64ddcbf482deccf9`, alongside the two existing exact
+TOTP findings. It does not authorize a generic exclusion, merge, unattended
+activation, public fork update, or revival of the retired publisher.
+
+The review branch now wires the exception into the tree and raw-history gates.
+The tree CLI hashes the actual regular fixture bytes with Git filters disabled.
+The history gate binds the extra finding to the exact SHA-named raw blob,
+rule and start/end line; every per-blob scanner canary remains mandatory.
+Changed blobs, paths, rules, line extents, extra/duplicate findings, scanner
+failures and missing coverage still block.
+
+Verification at this checkpoint: **36 focused controller tests PASS** on local
+Python 3.15; the original failed candidate's redacted tree report passes only
+with the exact independently hashed files, and its historical report verifies
+all 70 canaries plus the single approved fixture. The original failed merge
+commit was also independently reconstructed exactly as
+`e514c47165bd8c96f395f672150f387ee30ca69f`, without changing the checkout.
+Full current-source hosted acceptance and new exact-head CodeRabbit review are
+pending; prior successful source/platform evidence is not transplanted to
+newer source. Earlier NOT APPROVED and dormant checkpoints below remain
+historical. The approval and wiring do not imply default-branch installation.
+
+**Continuation:** complete full isolated source/security/Python/Docker/Windows/
+object-transfer CI and exact-head review; correct legitimate findings, preserve
+private reports and previous artifacts, then report the next owner gate.
+No Project 2 repository, backlog, workflows or documentation are part of this
+workstream. No merge, public ref update, production change or activation.
+
 ## November 17, 2026 security-failure investigation — exception NOT APPROVED
 
 This focused owner-requested investigation supersedes any inference that the
