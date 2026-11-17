@@ -1,5 +1,64 @@
 # Fork-main sync v2: staged implementation (historical)
 
+## November 17, 2026 security-failure investigation — exception NOT APPROVED
+
+This focused owner-requested investigation supersedes any inference that the
+November 16 candidate-specific scan result validates later source. The retired
+merge-publisher design remains retired; the active fast-forward publication hold
+and all independent source/review/test gates remain unchanged.
+
+- Failed run [44081334526](https://github.com/TenchiMisaki/romarr-fork-sync/actions/runs/44081334526),
+  controller `44150c0893add69162dbf8b4fb294af399be1884`, failed candidate
+  `e514c47165bd8c96f395f672150f387ee30ca69f`.
+- Reconstructed pinned fork `0e48c8855fbba318103f1b9986275eb2bb614580` plus
+  upstream `4575141937f06d8091b0297caac53b57b4d351e3` in a fresh checkout.
+  Clean reconstructed tree exactly matched failed tree
+  `eaf08e71aeb37f24f97ce05acc9319892dd4cda8`. The original ephemeral commit
+  object was unavailable; the reconstructed merge has a different commit SHA.
+- Official-checksum-verified Windows Gitleaks 8.30.1, with the pinned controller
+  trusted default configuration, empty external ignore file, allow-comments
+  disabled and full redaction, reproduced three findings. This is native Windows
+  same-version/tree reproduction, not a rerun of the digest-pinned Linux image.
+- Third match: **generic-api-key / tests/soundtracks_support.py / line 18**,
+  exact blob `be5413a930121e137664633f64ddcbf482deccf9`. Independently retrieved
+  public upstream introduction
+  [4ca16cd0](https://github.com/BlizzHacker/romarr/commit/4ca16cd0810b56699d6808f2b67909213fd76710);
+  the public blob bytes match both pinned upstream and candidate. Source callers
+  use this constant for a loopback-only fake RomM server and credential-redaction
+  tests. **Synthetic test credential; no genuine credential exposure identified
+  in this focused trace.** The two TOTP findings are unchanged. No finding values,
+  raw scanner reports or private source-test logs are published.
+- Existing trusted history exporter covered all 70 newly reachable blobs from
+  the pinned old fork head. Every blob produced exactly its expected canary;
+  the only additional match was the same soundtrack blob/rule/line. The
+  filename-sensitive traversal found zero eligible aliases; its scan exited zero
+  with zero findings. **Active history adjudication still blocks the unapproved
+  extra fixture**; this investigation is not a publication PASS.
+- Dormant `scripts/proposed_soundtrack_fixture.py` models precisely the three
+  working-tree findings and one historical fixture match, preserving every
+  required per-blob canary. It has no CLI, workflow import, credential or write
+  path. The existing active tree/history evaluators are unchanged.
+- Local Python 3.15 focused controller regressions: **22 PASS** (9 existing,
+  13 new), including default rejection, changed identities/metadata/counts,
+  traversal, duplicates, extra history matches and missing canaries. The real
+  redacted reports also matched the proposed evaluators while the active tree
+  evaluator rejected them. Broad local suite: **INCOMPLETE / NOT PASS**; bounded
+  run terminated and a fail-fast diagnosis reached an unchanged POSIX
+  pipe-selector preflight incompatible with Windows. Hosted Linux controller CI
+  and exact-head CodeRabbit review remain separate pending gates.
+- The failed hosted run skipped candidate history/Python, Windows, Docker and
+  Git-object verification and produced no verified artifact. Preserve the
+  November 16 successful run and its retained artifact unchanged.
+
+**Exact continuation:** complete private review of this dormant proposal and
+hosted controller regressions. A separately approved exception decision must
+identify the exact public blob, path, rule, line and finding set above. Only then
+prepare a separately reviewed wiring change that independently hashes the actual
+fixture files, retains strict tree/history canary coverage, and passes full
+current-source acceptance. Do not infer approval from the dormant model, merge
+this review, change public refs, activate unattended tests or revive the retired
+publisher.
+
 > **SUPERSEDED DESIGN — November 16, 2026 PST.** The owner chose the simpler
 > **safe fast-forward or notify** model: identical = no-op; verified behind-only =
 > non-force fast-forward only after the effective security gates pass; ahead-only
