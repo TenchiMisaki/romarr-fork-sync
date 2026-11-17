@@ -55,6 +55,8 @@ on:
       - tests/test_verify_history_scan.py
       - .github/workflows/merge-v2-policy.yml
   workflow_dispatch:
+  schedule:
+    - cron: '27 * * * *'
 
 permissions:
   contents: read
@@ -66,6 +68,61 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  scheduled-source-check:
+    # A scheduled check only starts the existing pinned scanner when upstream
+    # has commits that the public fork has not yet incorporated.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      scan: ${{ steps.check.outputs.scan }}
+    steps:
+      - name: Compare current public source heads (read-only)
+        id: check
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" != "schedule" ]]; then
+            echo 'scan=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import urllib.request
+
+          base_url = "https://api.github.com"
+          headers = {
+              "Accept": "application/vnd.github+json",
+              "User-Agent": "romarr-fork-sync-scheduled-scan",
+          }
+          def read(path):
+              request = urllib.request.Request(base_url + path, headers=headers)
+              with urllib.request.urlopen(request, timeout=20) as response:
+                  if response.geturl() != base_url + path or response.status != 200:
+                      raise RuntimeError("GitHub source read did not match expected endpoint")
+                  return json.load(response)
+
+          upstream = read("/repos/BlizzHacker/romarr/branches/main")["commit"]["sha"]
+          fork = read("/repos/TenchiMisaki/romarr/branches/main")["commit"]["sha"]
+          comparison = read("/repos/BlizzHacker/romarr/compare/main...TenchiMisaki:main")
+          if (not re.fullmatch("[0-9a-f]{40}", upstream)
+                  or not re.fullmatch("[0-9a-f]{40}", fork)
+                  or comparison.get("base_commit", {}).get("sha") != upstream
+                  or type(comparison.get("ahead_by")) is not int
+                  or type(comparison.get("behind_by")) is not int):
+              raise RuntimeError("BLOCKED: inconsistent public source evidence")
+          # GitHub's compare direction is upstream -> fork.
+          behind = comparison["behind_by"]
+          print("Upstream commits not in fork:", behind)
+          scan = "true" if behind > 0 else "false"
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write("scan=" + scan + "\n")
+          print("Scheduled security candidate:", "REQUIRED" if behind else "NO NEW UPSTREAM CHANGES")
+          PY
+
   policy:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -108,7 +165,8 @@ jobs:
     # Draft updates run fast controller policy tests only. A review-ready PR
     # runs the complete candidate, Docker, Windows and transfer acceptance.
     # An older-head full pass never validates a newer draft head.
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event.pull_request.draft == false }}
+    needs: [scheduled-source-check]
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && needs.scheduled-source-check.outputs.scan == 'true') || (github.event_name == 'pull_request' && github.event.pull_request.draft == false) }}
     outputs:
       candidate_sha: ${{ steps.pin.outputs.candidate_sha }}
       candidate_tree_sha: ${{ steps.pin.outputs.candidate_tree_sha }}
