@@ -110,11 +110,13 @@ jobs:
 
           upstream = read("/repos/BlizzHacker/romarr/branches/main")["commit"]["sha"]
           fork = read("/repos/TenchiMisaki/romarr/branches/main")["commit"]["sha"]
-          comparison = read("/repos/BlizzHacker/romarr/compare/main...TenchiMisaki:main")
+          # Compare the exact captured commits, not mutable branch names. The
+          # compare response identifies its base but does not include a head_commit field.
+          comparison_path = f"/repos/BlizzHacker/romarr/compare/{upstream}...TenchiMisaki:{fork}"
+          comparison = read(comparison_path)
           if (not re.fullmatch("[0-9a-f]{40}", upstream)
                   or not re.fullmatch("[0-9a-f]{40}", fork)
                   or comparison.get("base_commit", {}).get("sha") != upstream
-                  or comparison.get("head_commit", {}).get("sha") != fork
                   or type(comparison.get("ahead_by")) is not int
                   or type(comparison.get("behind_by")) is not int):
               raise RuntimeError("BLOCKED: inconsistent public source evidence")
