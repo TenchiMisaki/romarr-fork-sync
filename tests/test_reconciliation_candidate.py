@@ -1,0 +1,124 @@
+"""Real temporary-Git integration tests for the no-publish merge builder."""
+from pathlib import Path
+import os
+import subprocess
+import tempfile
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+from scripts.reconciliation_candidate import (
+    MergeConflict, ReconciliationBlocked, classify, prepare, require_stable_tips,
+)
+
+
+def git(repo, *args, check=True):
+    result = subprocess.run(
+        ["git", *args], cwd=repo, text=True, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, check=False,
+    )
+    if check and result.returncode:
+        raise AssertionError(f"git {args[0]} failed: {result.stderr}")
+    return result
+
+
+def commit(repo, path, content, message):
+    target = repo / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(content, encoding="utf-8")
+    git(repo, "add", "--", path)
+    git(repo, "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
+        "commit", "--quiet", "-m", message)
+    return git(repo, "rev-parse", "HEAD").stdout.strip()
+
+
+class ReconciliationCandidateTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.repo = Path(self.temp.name) / "fixture"
+        self.repo.mkdir()
+        git(self.repo, "init", "--quiet", "--initial-branch=main")
+        git(self.repo, "config", "core.autocrlf", "false")
+        self.base = commit(self.repo, "base.txt", "base\n", "base")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_git_child_environment_drops_repository_overrides_and_credentials(self):
+        from scripts import reconciliation_candidate as builder
+        inherited = {
+            "GIT_DIR": "wrong-repository",
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "core.sshCommand",
+            "GIT_CONFIG_VALUE_0": "unexpected",
+            "GITHUB_TOKEN": "synthetic-token",
+            "ROMARR_READ_TOKEN": "synthetic-read-token",
+        }
+        with (mock.patch.dict(os.environ, inherited),
+              mock.patch.object(builder.subprocess, "run",
+                                return_value=SimpleNamespace(
+                                    stdout="", stderr="", returncode=0)) as run):
+            builder._run(self.repo, "status")
+        child = run.call_args.kwargs["env"]
+        for key in inherited:
+            self.assertNotIn(key, child)
+        self.assertEqual(child["GIT_CONFIG_NOSYSTEM"], "1")
+        self.assertEqual(child["GIT_NO_REPLACE_OBJECTS"], "1")
+
+    def divergent_pair(self, fork_content, upstream_content):
+        fork = commit(self.repo, "shared.txt" if fork_content else "fork.txt",
+                      fork_content or "fork\n", "fork-only")
+        git(self.repo, "branch", "fork/main", fork)
+        git(self.repo, "checkout", "--quiet", "-b", "upstream/main", self.base)
+        upstream = commit(self.repo, "shared.txt" if upstream_content else "upstream.txt",
+                          upstream_content or "upstream\n", "upstream-only")
+        git(self.repo, "checkout", "--quiet", "main")
+        return fork, upstream
+
+    def test_identical_ahead_only_and_behind_only_are_distinct_no_merge_states(self):
+        self.assertEqual(classify(self.repo, self.base, self.base), ("identical", self.base))
+        ahead = commit(self.repo, "upstream.txt", "upstream\n", "upstream")
+        self.assertEqual(classify(self.repo, ahead, self.base)[0], "ahead-noop")
+        self.assertEqual(classify(self.repo, self.base, ahead)[0], "fast-forward-only")
+        with self.assertRaisesRegex(ReconciliationBlocked, "does not require"):
+            prepare(self.repo, self.base, ahead)
+
+    def test_divergent_history_makes_exact_ordered_two_parent_merge_and_keeps_both_histories(self):
+        fork, upstream = self.divergent_pair(None, None)
+        self.assertEqual(classify(self.repo, fork, upstream), ("merge-candidate", self.base))
+        result = prepare(self.repo, fork, upstream)
+        self.assertEqual(result["disposition"], "merge-candidate")
+        self.assertEqual(result["fork_sha"], fork)
+        self.assertEqual(result["upstream_sha"], upstream)
+        self.assertEqual(result["remote_write"], "false")
+        self.assertEqual(result["promotion_authorized"], "false")
+        self.assertEqual(git(self.repo, "rev-list", "--parents", "-n", "1", result["candidate_sha"])
+                         .stdout.strip().split(), [result["candidate_sha"], fork, upstream])
+        self.assertEqual(git(self.repo, "rev-parse", result["candidate_sha"] + "^{tree}")
+                         .stdout.strip(), result["candidate_tree_sha"])
+        self.assertEqual(git(self.repo, "merge-base", "--is-ancestor", fork, result["candidate_sha"])
+                         .returncode, 0)
+        self.assertEqual(git(self.repo, "merge-base", "--is-ancestor", upstream, result["candidate_sha"])
+                         .returncode, 0)
+        self.assertEqual((self.repo / "fork.txt").read_text(encoding="utf-8"), "fork\n")
+        self.assertEqual((self.repo / "upstream.txt").read_text(encoding="utf-8"), "upstream\n")
+
+    def test_conflict_stops_and_does_not_move_source_refs(self):
+        fork, upstream = self.divergent_pair("fork version\n", "upstream version\n")
+        with self.assertRaisesRegex(MergeConflict, "shared.txt"):
+            prepare(self.repo, fork, upstream)
+        self.assertEqual(git(self.repo, "rev-parse", "refs/heads/fork/main").stdout.strip(), fork)
+        self.assertEqual(git(self.repo, "rev-parse", "refs/heads/upstream/main").stdout.strip(), upstream)
+
+    def test_stale_or_malformed_live_source_evidence_fails_closed(self):
+        other = "f" * 40
+        with self.assertRaisesRegex(ReconciliationBlocked, "moved"):
+            require_stable_tips(self.base, other, self.base, "e" * 40)
+        with self.assertRaisesRegex(ReconciliationBlocked, "malformed"):
+            require_stable_tips(self.base, other, "not-a-sha", other)
+        with self.assertRaisesRegex(ReconciliationBlocked, "invalid fork"):
+            classify(self.repo, "not-a-sha", self.base)
+
+
+if __name__ == "__main__":
+    unittest.main()

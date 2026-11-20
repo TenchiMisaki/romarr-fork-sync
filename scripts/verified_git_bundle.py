@@ -8,6 +8,7 @@ untrusted candidate content, and cannot push.
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -66,7 +67,11 @@ def check_commit(repo, receipt):
 
 
 def create_bundle(checkout, receipt_path, output):
-    checkout, output = Path(checkout).resolve(), Path(output).resolve()
+    checkout = Path(checkout).resolve()
+    output = Path(output)
+    if not output.is_absolute():
+        output = Path(os.getcwd()) / output
+    output = output.resolve()
     if not checkout.is_dir() or not output.parent.is_dir() or output.exists():
         raise BundleBlocked("Invalid checkout or existing bundle output")
     data = checked_manifest(receipt_path)

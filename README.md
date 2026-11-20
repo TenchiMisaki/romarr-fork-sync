@@ -2,7 +2,7 @@
 
 This **private** automation repository contains the existing fast-forward-only controller for `TenchiMisaki/romarr:main` and read-only staging work. It never authorizes changes to ROMarr contributor/PR branches, upstream `BlizzHacker/romarr`, or Docker/Proxmox services.
 
-> **Current decision — November 16, 2026:** Use **safe fast-forward or notify**. The unattended two-parent merge publisher is **retired**, not awaiting completion. Do not activate it or apply the superseded v2 protected-policy amendment.
+> **Current decision — November 20, 2026:** The installed `romarr-sync.yml` / `scripts/sync.py` path remains fast-forward-only and fail-closed. A separate, write-free validation path may prepare and test an exact two-parent candidate for verified divergence. This does **not** restore the retired publisher or authorize any public-main write. Owner approval, effective privacy/source checks and independently accepted trusted evidence remain required before any future publication design can be enabled.
 
 ## Intended sync decisions
 
@@ -11,10 +11,12 @@ This **private** automation repository contains the existing fast-forward-only c
 | IDENTICAL | No-op; no write |
 | BEHIND ONLY | Non-force fast-forward **only after** all current independent security, source, protection, authorization, and readback requirements pass |
 | AHEAD ONLY | Preserve fork-only commits; successful no-op |
-| DIVERGED | Preserve both histories; **no automatic merge, rebase, reset, force-push, or write**. After verified stable refs, issue a GitHub Actions warning with zero exit (expected no-write); the existing separate read-only status watch continues to report divergence as **FAIL**. This does not establish delivered notification. |
+| DIVERGED | Preserve both histories; an isolated validation job may prepare an ordinary two-parent candidate and run its required checks. Conflicts or changed/uncertain refs stop the candidate. The workflow has no public-write authority; the separate read-only status watch continues to report divergence as **FAIL** until public refs are independently verified as reconciled. |
 | UNKNOWN, changed refs, source mismatch, or failed security/permission checks | Fail closed; no write; provide actionable notification |
 
 The public fork's relationship is dynamic; read actual fresh GitHub refs before interpreting a run. A workflow `success` is neither publication proof nor acceptance of unrelated security checks.
+
+The candidate builder records both source SHAs, the common base, candidate commit/tree and ordered parents. Candidate test and scan results bind to those immutable identities. Candidate-controlled tests run without controller checkout, credentials, network access or publication permissions. A successful run means only that the stated candidate checks completed; it does not mean the candidate was reviewed, approved, published, merged or accepted by the separate CI Controller.
 
 ## Four-item completion ledger — one active task (November 16, 2026)
 

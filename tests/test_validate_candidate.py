@@ -21,15 +21,48 @@ UPSTREAM_SHA = "b" * 40
 FORK_REST_SHA = "c" * 40
 
 
-def response(repository, sha):
-    context = mock.MagicMock()
-    context.__enter__.return_value.read.return_value = json.dumps({
-        "ref": "refs/heads/main", "object": {"sha": sha}
-    }).encode("utf-8")
-    return context
-
-
 class CandidateEntryPointTests(unittest.TestCase):
+    def test_rest_main_requires_exact_ref_and_rejects_redirects(self):
+        url = "https://api.github.com/repos/BlizzHacker/romarr/git/ref/heads/main"
+        response = mock.MagicMock()
+        response.geturl.return_value = url
+        response.status = 200
+        response.read.return_value = json.dumps({
+            "ref": "refs/heads/main", "object": {"sha": UPSTREAM_SHA},
+        }).encode("utf-8")
+        context = mock.MagicMock()
+        context.__enter__.return_value = response
+        opener = mock.Mock()
+        opener.open.return_value = context
+        with mock.patch.object(candidate.urllib.request, "build_opener", return_value=opener) as build:
+            self.assertEqual(
+                candidate.read_github_rest_main("BlizzHacker/romarr", "read-only-token"),
+                ("refs/heads/main", UPSTREAM_SHA),
+            )
+        self.assertIsInstance(build.call_args.args[0], candidate.RejectRedirect)
+        request = opener.open.call_args.args[0]
+        self.assertEqual(request.full_url, url)
+        self.assertEqual(request.get_header("Authorization"), "Bearer read-only-token")
+
+    def test_rest_main_rejects_wrong_ref_and_redirect_target(self):
+        response = mock.MagicMock()
+        response.status = 200
+        response.geturl.return_value = "https://api.github.com/repos/BlizzHacker/romarr/git/ref/heads/main"
+        response.read.return_value = json.dumps({
+            "ref": "refs/heads/backup/main", "object": {"sha": UPSTREAM_SHA},
+        }).encode("utf-8")
+        context = mock.MagicMock()
+        context.__enter__.return_value = response
+        opener = mock.Mock()
+        opener.open.return_value = context
+        with mock.patch.object(candidate.urllib.request, "build_opener", return_value=opener):
+            with self.assertRaisesRegex(candidate.CandidateBlocked, "Malformed exact REST"):
+                candidate.read_github_rest_main("BlizzHacker/romarr", "token")
+        opener.open.side_effect = candidate.CandidateBlocked("GitHub API redirect refused")
+        with mock.patch.object(candidate.urllib.request, "build_opener", return_value=opener):
+            with self.assertRaisesRegex(candidate.CandidateBlocked, "redirect refused"):
+                candidate.read_github_rest_main("BlizzHacker/romarr", "token")
+
     def test_git_workspace_process_ignores_inherited_repository_overrides(self):
         unsafe = {
             "GIT_DIR": "/wrong/repo",
@@ -144,18 +177,18 @@ class CandidateEntryPointTests(unittest.TestCase):
                 mock.patch.object(candidate, "git", side_effect=fake_git),
                 mock.patch.object(candidate, "ref", side_effect=[FORK_SHA, UPSTREAM_SHA]),
                 mock.patch.object(candidate.time, "sleep", return_value=None),
-                mock.patch("urllib.request.urlopen", side_effect=[
-                    response("BlizzHacker/romarr", UPSTREAM_SHA),
-                    response("TenchiMisaki/romarr", FORK_REST_SHA),
-                ]) as urlopen,
+                mock.patch.object(candidate, "read_github_rest_main", side_effect=[
+                    ("refs/heads/main", UPSTREAM_SHA),
+                    ("refs/heads/main", FORK_REST_SHA),
+                ]) as rest_read,
             ):
                 with self.assertRaisesRegex(
-                    candidate.CandidateBlocked, "Fork Git and REST main refs disagree"
+                    candidate.CandidateBlocked, "Git and REST main refs disagree"
                 ):
                     candidate.main()
 
             clone.assert_called_once()
-            self.assertEqual(urlopen.call_count, 2)
+            self.assertEqual(rest_read.call_count, 2)
             self.assertEqual(
                 len([args for args in git_history if args[:2] == ("fetch", "--quiet")]),
                 2,

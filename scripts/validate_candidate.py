@@ -13,8 +13,15 @@ import re
 import subprocess
 import sys
 import time
+import urllib.request
 
-from source_integrity import SourceMismatch, select_readonly_candidate_sha
+from source_integrity import SourceMismatch, verify_git_rest_ref
+from reconciliation_candidate import (
+    MergeConflict, ReconciliationBlocked,
+    classify as classify_git_history,
+    prepare as prepare_reconciliation_candidate,
+    require_stable_tips,
+)
 
 UPSTREAM_URL = "https://github.com/BlizzHacker/romarr.git"
 FORK_URL = "https://github.com/TenchiMisaki/romarr.git"
@@ -26,22 +33,60 @@ class CandidateBlocked(RuntimeError):
     """Unexpected source identity, conflict, or unsafe local state."""
 
 
+class RejectRedirect(urllib.request.HTTPRedirectHandler):
+    """Do not forward the read token to a redirected host or endpoint."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise CandidateBlocked("GitHub API redirect refused")
+
+
+def read_github_rest_main(repository, token):
+    if repository not in ("BlizzHacker/romarr", "TenchiMisaki/romarr"):
+        raise CandidateBlocked("Unexpected GitHub source repository")
+    url = f"https://api.github.com/repos/{repository}/git/ref/heads/main"
+    request = urllib.request.Request(
+        url,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "Authorization": "Bearer " + token,
+            "User-Agent": "romarr-sync-reconciliation-candidate",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "Cache-Control": "no-cache",
+        },
+    )
+    try:
+        opener = urllib.request.build_opener(RejectRedirect())
+        with opener.open(request, timeout=20) as response:
+            if response.geturl() != url or response.status != 200:
+                raise CandidateBlocked("GitHub REST response identity mismatch")
+            data = json.loads(response.read().decode("utf-8"))
+    except CandidateBlocked:
+        raise
+    except Exception as exc:
+        raise CandidateBlocked(
+            f"Independent REST ref unavailable for {repository}: {type(exc).__name__}"
+        ) from None
+    ref_name = data.get("ref")
+    value = (data.get("object") or {}).get("sha")
+    if ref_name != "refs/heads/main" or not isinstance(value, str) or not SHA.fullmatch(value):
+        raise CandidateBlocked(f"Malformed exact REST main ref for {repository}")
+    return ref_name, value
+
+
 def run(*args, cwd=None, timeout=180, allow_failure=False):
     env = os.environ.copy()
     # cwd does not override Git's inherited index/object-store/repository paths.
     # Only disposable-workspace Git invocations are permitted here.
-    for key in (
-        "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
-        "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_NAMESPACE", "GIT_CEILING_DIRECTORIES",
-        "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE",
-    ):
-        env.pop(key, None)
+    for key in tuple(env):
+        if key.startswith("GIT_") or key in {
+            "ROMARR_READ_TOKEN", "ROMARR_FORK_TOKEN", "GH_TOKEN",
+            "GITHUB_TOKEN", "ACTIONS_RUNTIME_TOKEN",
+        }:
+            env.pop(key, None)
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["GIT_CONFIG_GLOBAL"] = os.devnull
     env["GIT_NO_REPLACE_OBJECTS"] = "1"
-    # Keep the controller's read-only API credential out of all git commands.
-    env.pop("ROMARR_READ_TOKEN", None)
     result = subprocess.run(
         list(args), cwd=cwd, env=env, text=True,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -158,60 +203,20 @@ def main():
             raise CandidateBlocked("Branch moved during all 3 bounded attempts")
         print(f"Retrying transient source movement in 3s (attempt {attempt}/3)", flush=True)
         time.sleep(3)
-    upstream_transport_disagreement = False
     # Compare independent REST refs before attempting any merge or history
-    # interpretation. If providers disagree, do not call it a source conflict.
-    import urllib.request
+    # interpretation. A mismatch makes the candidate stale/ambiguous; block.
+    read_token = os.getenv("ROMARR_READ_TOKEN", "")
+    if not read_token:
+        raise CandidateBlocked("Read-only GitHub API token missing; no merge")
     for repository, observed in (
         ("BlizzHacker/romarr", upstream),
         ("TenchiMisaki/romarr", fork),
     ):
-        read_token = os.getenv("ROMARR_READ_TOKEN", "")
-        if not read_token:
-            raise CandidateBlocked("Read-only GitHub API token missing; no merge")
-        request = urllib.request.Request(
-            f"https://api.github.com/repos/{repository}/git/ref/heads/main",
-            headers={"Accept": "application/vnd.github+json",
-                     "Authorization": "Bearer " + read_token,
-                     "User-Agent": "romarr-sync-v2-staging",
-                     "X-GitHub-Api-Version": "2022-11-28",
-                     "Cache-Control": "no-cache"},
-        )
+        rest_name, api_sha = read_github_rest_main(repository, read_token)
         try:
-            with urllib.request.urlopen(request, timeout=20) as response:
-                rest_ref = json.loads(response.read().decode("utf-8"))
-        except Exception as exc:
-            raise CandidateBlocked(
-                f"Independent REST ref unavailable for {repository}: {type(exc).__name__}"
-            ) from None
-        rest_name = rest_ref.get("ref")
-        api_sha = (rest_ref.get("object") or {}).get("sha")
-        try:
-            exact_sha, mismatched = select_readonly_candidate_sha(
-                repository, observed, rest_name, api_sha
-            )
+            verify_git_rest_ref(repository, observed, rest_name, api_sha)
         except SourceMismatch as exc:
             raise CandidateBlocked(str(exc) + "; no merge or promotion") from None
-        if mismatched:
-            # Read-only diagnostics may test the exact REST-pinned commit.
-            # The staging manifest explicitly FORBIDS automatic promotion.
-            print(
-                f"WARNING: {repository} Git tip={observed}; "
-                f"REST tip={api_sha}. Attempting exact REST-SHA candidate only.",
-                flush=True,
-            )
-            outcome = git(
-                workspace, "fetch", "--quiet", "--no-tags", "upstream",
-                exact_sha, timeout=240, allow_failure=True
-            )
-            if outcome.returncode:
-                raise CandidateBlocked(
-                    "Cannot fetch exact REST-pinned upstream SHA from Git transport"
-                )
-            if ref(workspace, "FETCH_HEAD") != exact_sha:
-                raise CandidateBlocked("Fetched candidate SHA differs from REST-pinned SHA")
-            upstream = exact_sha
-            upstream_transport_disagreement = True
 
     # The fork's most recently accepted upstream merge incorporated this
     # baseline. A routine upstream advance must still contain that commit.
@@ -221,56 +226,50 @@ def main():
     if git(workspace, "merge-base", "--is-ancestor", trusted_upstream, upstream, allow_failure=True).returncode:
         raise CandidateBlocked("Upstream tip does not descend from trusted baseline; possible history rewrite")
 
-    base = git(workspace, "merge-base", fork, upstream).stdout.strip()
-    if not SHA.fullmatch(base):
-        raise CandidateBlocked("Merge-base invalid")
-    if fork == upstream:
-        disposition = "identical"
-    elif base == upstream:
-        disposition = "ahead-noop"
-    elif base == fork:
-        disposition = "fast-forward-only"
-    else:
-        disposition = "merge-candidate"
+    try:
+        disposition, base = classify_git_history(workspace, fork, upstream)
+    except ReconciliationBlocked as exc:
+        raise CandidateBlocked(str(exc)) from None
+    if base is None:
+        raise CandidateBlocked("Git ancestry has no common base")
     require_supported_staging_disposition(disposition)
-    git(workspace, "checkout", "--detach", "--quiet", fork)
     candidate = fork
     if disposition == "merge-candidate":
-        # All repository content is untrusted. No credentials enter this job.
-        outcome = git(
-            workspace, "-c", "user.name=ROMarr Sync Validation",
-            "-c", "user.email=sync-validation@users.noreply.github.com",
-            "-c", "core.hooksPath=/dev/null",
-            "merge", "--no-ff", "--no-edit", upstream, timeout=240, allow_failure=True,
-        )
-        if outcome.returncode:
-            conflicts = git(workspace, "diff", "--name-only", "--diff-filter=U", allow_failure=True)
-            conflicted_paths = [line for line in conflicts.stdout.splitlines() if line][:30]
-            if conflicted_paths:
-                print("Unmerged source paths: " + ", ".join(conflicted_paths), flush=True)
-                raise CandidateBlocked("Actual merge conflict; preserving both source refs")
-            # Git itself can report unrelated setup/identity errors; do not
-            # mislabel them as a source-level merge conflict.
-            diagnostic = outcome.stderr.strip().splitlines()
-            if diagnostic:
-                print("Git merge diagnostic: " + diagnostic[-1][:240], flush=True)
-            raise CandidateBlocked(f"Git merge command failed (exit {outcome.returncode}); no conflicts detected")
-        candidate = ref(workspace, "HEAD")
-        parents = git(workspace, "rev-list", "--parents", "-n", "1", "HEAD").stdout.strip().split()
-        if parents != [candidate, fork, upstream]:
-            raise CandidateBlocked("Candidate does not contain exact two expected parents")
-        if git(workspace, "status", "--porcelain").stdout.strip():
-            raise CandidateBlocked("Candidate checkout not clean after merge")
+        # All repository content is untrusted. No credential enters this job.
+        try:
+            prepared = prepare_reconciliation_candidate(workspace, fork, upstream)
+        except MergeConflict as exc:
+            raise CandidateBlocked(str(exc) + "; preserving both source refs") from None
+        except ReconciliationBlocked as exc:
+            raise CandidateBlocked(str(exc)) from None
+        candidate = prepared["candidate_sha"]
+        base = prepared["merge_base_sha"]
     info = {
         "disposition": disposition, "upstream_sha": upstream, "fork_sha": fork,
         "merge_base_sha": base, "candidate_sha": candidate,
         "candidate_tree_sha": ref(workspace, "HEAD^{tree}"),
         "remote_write": False, "promotion_authorized": False,
-        "upstream_git_rest_disagreement": upstream_transport_disagreement,
+        "upstream_git_rest_disagreement": False,
         "privacy_review": "NOT TESTED", "scanner": "NOT TESTED",
         "combined_native": "NOT TESTED", "docker_images": "NOT TESTED",
         "windows_native": "NOT TESTED",
     }
+    try:
+        require_stable_tips(
+            fork, upstream,
+            read_exact_remote_main(workspace, "fork"),
+            read_exact_remote_main(workspace, "upstream"),
+        )
+    except ReconciliationBlocked as exc:
+        raise CandidateBlocked(str(exc)) from None
+    for repository, expected in (
+        ("BlizzHacker/romarr", upstream),
+        ("TenchiMisaki/romarr", fork),
+    ):
+        _, live_api_sha = read_github_rest_main(repository, read_token)
+        if live_api_sha != expected:
+            raise CandidateBlocked(f"{repository} API ref moved during candidate preparation")
+    info["source_rechecked_at"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     manifest.write_text(json.dumps(info, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(f"Disposition: {disposition}", flush=True)
     print(f"Upstream: {upstream}; fork: {fork}; merge base: {base}", flush=True)

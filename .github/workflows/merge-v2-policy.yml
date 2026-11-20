@@ -13,6 +13,8 @@ on:
       - scripts/merge_policy.py
       - scripts/validate_candidate.py
       - tests/test_validate_candidate.py
+      - scripts/reconciliation_candidate.py
+      - tests/test_reconciliation_candidate.py
       - tests/test_merge_policy.py
       - scripts/source_integrity.py
       - tests/test_source_integrity.py
@@ -75,6 +77,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       scan: ${{ steps.check.outputs.scan }}
+      relation: ${{ steps.check.outputs.relation }}
     steps:
       - name: Compare current public source heads (read-only)
         id: check
@@ -114,13 +117,39 @@ jobs:
                   or type(comparison.get("ahead_by")) is not int
                   or type(comparison.get("behind_by")) is not int):
               raise RuntimeError("BLOCKED: inconsistent public source evidence")
-          # GitHub's compare direction is upstream -> fork.
+          # GitHub's compare direction is upstream -> fork. A candidate is
+          # prepared only for verified divergence; behind-only is handled by
+          # the separate fast-forward controller and is not a merge candidate.
+          ahead = comparison["ahead_by"]
           behind = comparison["behind_by"]
-          print("Upstream commits not in fork:", behind)
-          scan = "true" if behind > 0 else "false"
+          common = (comparison.get("merge_base_commit") or {}).get("sha")
+          if upstream == fork:
+              valid = comparison.get("status") == "identical" and ahead == behind == 0 and common == upstream
+              relation = "identical"
+          elif ahead == 0 and behind > 0:
+              valid = comparison.get("status") == "behind" and common == fork
+              relation = "behind-only"
+          elif ahead > 0 and behind == 0:
+              valid = comparison.get("status") == "ahead" and common == upstream
+              relation = "ahead-only"
+          elif ahead > 0 and behind > 0:
+              valid = (comparison.get("status") == "diverged"
+                       and re.fullmatch("[0-9a-f]{40}", common or "")
+                       and common not in (upstream, fork))
+              relation = "diverged"
+          else:
+              valid = False
+              relation = "unknown"
+          if not valid:
+              raise RuntimeError("BLOCKED: inconsistent status/count/ancestry evidence")
+          print("Verified source relation:", relation)
+          print("Upstream SHA:", upstream)
+          print("Fork SHA:", fork)
+          scan = "true" if relation == "diverged" else "false"
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write("scan=" + scan + "\n")
-          print("Scheduled security candidate:", "REQUIRED" if behind else "NO NEW UPSTREAM CHANGES")
+              out.write("relation=" + relation + "\n")
+          print("Reconciliation candidate:", "REQUIRED" if scan == "true" else "NOT REQUIRED")
           PY
 
   policy:
