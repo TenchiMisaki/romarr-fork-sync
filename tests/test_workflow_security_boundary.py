@@ -16,6 +16,27 @@ def jobs():
 
 
 class WorkflowIsolationTests(unittest.TestCase):
+    def test_scheduled_candidate_starts_only_for_verified_divergence(self):
+        data = WORKFLOW.read_text(encoding="utf-8")
+        scheduled = data[data.index("\n  scheduled-source-check:\n"):data.index("\n  policy:\n")]
+        self.assertIn('"behind-only"', scheduled)
+        self.assertIn('"ahead-only"', scheduled)
+        self.assertIn('"diverged"', scheduled)
+        self.assertIn('comparison_path = f"/repos/BlizzHacker/romarr/compare/{upstream}...TenchiMisaki:{fork}"', scheduled)
+        self.assertIn("comparison = read(comparison_path)", scheduled)
+        self.assertNotIn("compare/main...TenchiMisaki:main", scheduled)
+        self.assertIn('scan = "true" if relation == "diverged" else "false"', scheduled)
+        self.assertIn("needs.scheduled-source-check.outputs.scan == 'true'", data)
+        self.assertIn("contents: read", data)
+        self.assertNotIn("contents: write", data)
+        self.assertNotIn("ROMARR_FORK_TOKEN", data)
+
+    def test_candidate_workflow_has_no_publication_operation(self):
+        data = WORKFLOW.read_text(encoding="utf-8").lower()
+        self.assertNotIn("git push", data)
+        self.assertNotIn('"force": true', data)
+        self.assertNotIn("refs/heads/main", data[data.index("\n  candidate:\n"):])
+
     def test_candidate_execution_is_inside_network_disconnected_container(self):
         candidate, _, _, _ = jobs()
         self.assertIn("docker network disconnect bridge", candidate)
