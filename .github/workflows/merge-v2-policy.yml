@@ -114,6 +114,7 @@ jobs:
           if (not re.fullmatch("[0-9a-f]{40}", upstream)
                   or not re.fullmatch("[0-9a-f]{40}", fork)
                   or comparison.get("base_commit", {}).get("sha") != upstream
+                  or comparison.get("head_commit", {}).get("sha") != fork
                   or type(comparison.get("ahead_by")) is not int
                   or type(comparison.get("behind_by")) is not int):
               raise RuntimeError("BLOCKED: inconsistent public source evidence")

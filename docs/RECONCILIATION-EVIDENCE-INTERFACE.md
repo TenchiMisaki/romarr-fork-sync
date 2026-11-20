@@ -4,7 +4,7 @@ Status: interface contract only. No receipt produced by the local controller is 
 
 ## Purpose and trust boundary
 
-`romarr-fork-sync` prepares a reproducible source candidate and records what its isolated checks observed. The future approved CI Controller must independently retrieve and authenticate the evidence; it must not trust candidate-controlled JSON, test reports, log text, or a green workflow conclusion by themselves. The controller repository does not gain a second publisher or trusted-evidence authority.
+`romarr-fork-sync` prepares a reproducible source candidate and records what its isolated checks observed. Reproducibility here means the resulting Git tree identity for the exact source tips and merge procedure; separate runs may produce different merge commit IDs because commit metadata can differ. Every run's evidence remains bound to that run's exact candidate commit SHA as well as its tree SHA. The future approved CI Controller must independently retrieve and authenticate the evidence; it must not trust candidate-controlled JSON, test reports, log text, or a green workflow conclusion by themselves. The controller repository does not gain a second publisher or trusted-evidence authority.
 
 The current candidate workflow has no public write permission and does not update ROMarr refs. `owner_approval` and `publication_authorization` are separate decisions from technical checks and must be absent or false unless independently authorized for the exact candidate under then-current policy.
 

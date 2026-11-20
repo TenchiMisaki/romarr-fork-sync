@@ -22,6 +22,7 @@ class WorkflowIsolationTests(unittest.TestCase):
         self.assertIn('"behind-only"', scheduled)
         self.assertIn('"ahead-only"', scheduled)
         self.assertIn('"diverged"', scheduled)
+        self.assertIn('comparison.get("head_commit", {}).get("sha") != fork', scheduled)
         self.assertIn('scan = "true" if relation == "diverged" else "false"', scheduled)
         self.assertIn("needs.scheduled-source-check.outputs.scan == 'true'", data)
         self.assertIn("contents: read", data)
