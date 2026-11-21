@@ -47,6 +47,12 @@ class WorkflowIsolationTests(unittest.TestCase):
                         candidate.index("docker exec \"$name\" python -m pytest"))
         self.assertNotIn("working-directory: ${{ runner.temp }}/romarr-v2-candidate", candidate)
 
+    def test_full_pytest_run_reports_each_skip_and_reason(self):
+        candidate, _, _, _ = jobs()
+        full_suite = candidate[candidate.index("docker exec \"$name\" python -m pytest tests/ -q"):]
+        full_suite = full_suite[:full_suite.index("echo 'PASS: complete tested source")]
+        self.assertIn("-rs --no-fold-skipped", full_suite)
+
     def test_prepared_candidate_identity_cannot_be_rewritten_by_source_tests(self):
         candidate, _, _, preflight = jobs()
         self.assertIn("id: pin", candidate)

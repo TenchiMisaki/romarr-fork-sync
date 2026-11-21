@@ -514,7 +514,7 @@ jobs:
             tests/test_retained_collection.py::test_manually_stopped_torrent_after_resume_fails_without_polling
           docker exec "$name" python -m pytest -q \
             tests/test_update_check_status.py::test_in_flight_manual_check_returns_busy_without_second_request
-          docker exec "$name" python -m pytest tests/ -q \
+          docker exec "$name" python -m pytest tests/ -q -rs --no-fold-skipped \
             --deselect=tests/test_retained_collection.py::test_manually_stopped_torrent_after_resume_fails_without_polling \
             --deselect=tests/test_update_check_status.py::test_in_flight_manual_check_returns_busy_without_second_request
           echo 'PASS: complete tested source isolated; no host source writes'
