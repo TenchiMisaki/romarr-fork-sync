@@ -49,9 +49,11 @@ class WorkflowIsolationTests(unittest.TestCase):
 
     def test_full_pytest_run_reports_each_skip_and_reason(self):
         candidate, _, _, _ = jobs()
-        full_suite = candidate[candidate.index("docker exec \"$name\" python -m pytest tests/ -q"):]
-        full_suite = full_suite[:full_suite.index("echo 'PASS: complete tested source")]
-        self.assertIn("-rs --no-fold-skipped", full_suite)
+        isolated_runs = candidate[candidate.index('docker exec "$name" python -m pytest -q'):]
+        isolated_runs = isolated_runs[:isolated_runs.index("echo 'PASS: complete tested source")]
+        self.assertEqual(isolated_runs.count("-rs --no-fold-skipped"), 3)
+        self.assertIn("v >= (8,3)", isolated_runs)
+        self.assertLess(isolated_runs.index("v >= (8,3)"), isolated_runs.index("python -m pytest tests/ -q"))
 
     def test_prepared_candidate_identity_cannot_be_rewritten_by_source_tests(self):
         candidate, _, _, preflight = jobs()
