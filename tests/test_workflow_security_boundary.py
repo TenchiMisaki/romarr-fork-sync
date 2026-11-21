@@ -51,12 +51,14 @@ class WorkflowIsolationTests(unittest.TestCase):
         candidate, _, _, _ = jobs()
         version_guard = candidate.index('docker exec "$name" python -c')
         isolated_runs = candidate[version_guard:]
+        dependencies = candidate.index('docker exec "$name" python -m pip install')
+        self.assertGreater(version_guard, dependencies)
         isolated_runs = isolated_runs[:isolated_runs.index("echo 'PASS: complete tested source")]
         invocations = [line.strip() for line in isolated_runs.splitlines()
                        if 'docker exec "$name" python -m pytest' in line]
         self.assertEqual(len(invocations), 3)
         for invocation in invocations:
-            self.assertIn("-rs --no-fold-skipped", invocation)
+            self.assertIn("-rfEs --no-fold-skipped", invocation)
         self.assertIn("v >= (8,3)", isolated_runs)
         self.assertLess(isolated_runs.index("v >= (8,3)"), isolated_runs.index('python -m pytest -q'))
 

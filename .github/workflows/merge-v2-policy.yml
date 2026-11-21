@@ -511,11 +511,11 @@ jobs:
           test "$(docker inspect --format '{{json .NetworkSettings.Networks}}' "$name")" = '{}'
           echo 'PASS: test container has no network and no controller checkout/token mount'
           docker exec "$name" python -c 'import pytest,sys; v=tuple(int(x) for x in pytest.__version__.split(".")[:2]); print("pytest", pytest.__version__); sys.exit(0 if v >= (8,3) else "BLOCKED: pytest 8.3 or newer is required for un-folded skip reporting")'
-          docker exec "$name" python -m pytest -q -rs --no-fold-skipped \
+          docker exec "$name" python -m pytest -q -rfEs --no-fold-skipped \
             tests/test_retained_collection.py::test_manually_stopped_torrent_after_resume_fails_without_polling
-          docker exec "$name" python -m pytest -q -rs --no-fold-skipped \
+          docker exec "$name" python -m pytest -q -rfEs --no-fold-skipped \
             tests/test_update_check_status.py::test_in_flight_manual_check_returns_busy_without_second_request
-          docker exec "$name" python -m pytest tests/ -q -rs --no-fold-skipped \
+          docker exec "$name" python -m pytest tests/ -q -rfEs --no-fold-skipped \
             --deselect=tests/test_retained_collection.py::test_manually_stopped_torrent_after_resume_fails_without_polling \
             --deselect=tests/test_update_check_status.py::test_in_flight_manual_check_returns_busy_without_second_request
           echo 'PASS: complete tested source isolated; no host source writes'
