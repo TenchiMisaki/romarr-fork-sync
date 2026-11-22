@@ -1,0 +1,66 @@
+name: Private PR #35 skip identity audit
+
+# One isolated, read-only audit to classify the public PR's anonymous skip count.
+# Output stays in this private repository's Actions logs; no artifact is uploaded.
+on:
+  push:
+    branches:
+      - audit/pr35-private-skip-report
+
+permissions:
+  contents: read
+
+jobs:
+  skip-audit:
+    if: ${{ github.repository == 'TenchiMisaki/romarr-fork-sync' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    steps:
+      - name: Set up Python 3.13
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.13"
+
+      - name: Fetch exact public candidate and companion fixture without credentials
+        shell: bash
+        env:
+          CANDIDATE_SHA: ae0277eaa50824c1e19991054bea287aa565ef6a
+        run: |
+          set -euo pipefail
+          git init romarr-source
+          git -C romarr-source remote add origin https://github.com/TenchiMisaki/romarr.git
+          git -C romarr-source fetch --depth=1 origin refs/heads/reconcile/run199-ae0277e
+          git -C romarr-source checkout --detach FETCH_HEAD
+          test "$(git -C romarr-source rev-parse HEAD)" = "$CANDIDATE_SHA"
+          git clone --depth=1 --single-branch --branch v0.4.1 \
+            https://github.com/BlizzHacker/rom-hub-archive-org.git \
+            "$RUNNER_TEMP/archive-org-proof"
+          test -d "$RUNNER_TEMP/archive-org-proof"
+
+      - name: Install the PR workflow's test dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install -r romarr-source/requirements.txt pytest "mcp==1.30.0"
+          python -m pip install \
+            "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/021cb8a0d94b49c1d6f492dae7599b9da9dc4a77.tar.gz"
+
+      - name: Run exact-head tests and retain named skip reasons privately
+        shell: bash
+        env:
+          CANDIDATE_SHA: ae0277eaa50824c1e19991054bea287aa565ef6a
+          PR_MERGE_SHA: ed438ca5792a80738235ffe5afbc6f6a16304795
+        run: |
+          set -euo pipefail
+          cd romarr-source
+          env -u GH_TOKEN -u GITHUB_TOKEN -u ROMARR_FORK_TOKEN \
+            -u ROMARR_READ_TOKEN -u ACTIONS_RUNTIME_TOKEN \
+            CI_EVIDENCE_PR=35 \
+            CI_EVIDENCE_HEAD="$CANDIDATE_SHA" \
+            GITHUB_EVENT_NAME=pull_request \
+            GITHUB_REPOSITORY=TenchiMisaki/romarr \
+            GITHUB_REF=refs/pull/35/merge \
+            GITHUB_SHA="$PR_MERGE_SHA" \
+            ROMARR_ARCHIVE_ORG_PLUGIN_SOURCE="$RUNNER_TEMP/archive-org-proof" \
+            python -m pytest tests/ -q -rfEs --no-fold-skipped
