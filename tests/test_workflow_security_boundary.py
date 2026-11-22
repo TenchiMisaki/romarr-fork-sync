@@ -39,7 +39,7 @@ class WorkflowIsolationTests(unittest.TestCase):
 
     def test_success_marker_requires_all_scheduled_acceptance_jobs(self):
         data = WORKFLOW.read_text(encoding="utf-8")
-        cache = data[data.index("\\n  scheduled-acceptance-cache:\\n"):data.index("\\n  promotion-preflight:\\n")]
+        cache = data[data.index("\n  scheduled-acceptance-cache:\n"):data.index("\n  promotion-preflight:\n")]
         self.assertIn("github.event_name == 'schedule'", cache)
         for job in ("scheduled-source-check", "policy", "candidate", "docker-smoke", "windows-native"):
             self.assertIn(f"needs.{job}.result == 'success'", cache)
