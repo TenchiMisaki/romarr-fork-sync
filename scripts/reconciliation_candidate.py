@@ -6,6 +6,7 @@ verified read-only source collector.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -38,6 +39,7 @@ KNOWN_CONFLICTS = {
             2: "38e42aa022aaa1f6cad8ece63507ee974584c9a5",
             3: "677d80f36a3c2d23964f9db312e44661fdce55d8",
         },
+        "resolved_blob_sha": "e47ecb2b06d91e06ca1fdc71d2987d0b4c569959",
         "upstream_to_resolved": (
             ("import json\n", "import json\nimport time\n"),
             (
@@ -208,6 +210,22 @@ def require_stable_tips(expected_fork: str, expected_upstream: str,
         raise ReconciliationBlocked("source refs moved; discard this candidate and recollect")
 
 
+def _apply_replacements(content: str, replacements: tuple[tuple[str, str], ...]) -> str:
+    """Apply exact single-use anchors from a pinned conflict resolution."""
+    for original, replacement in replacements:
+        if content.count(original) != 1:
+            raise MergeConflict("upstream resolution anchor changed; preserving both source refs")
+        content = content.replace(original, replacement, 1)
+    return content
+
+
+def _git_blob_sha(content: str) -> str:
+    """Return Git's SHA-1 blob identity for UTF-8 text without writing an object."""
+    data = content.encode("utf-8")
+    header = f"blob {len(data)}\0".encode("ascii")
+    return hashlib.sha1(header + data).hexdigest()
+
+
 def _resolve_known_conflict(repo: Path, fork_sha: str, upstream_sha: str,
                             merge_base_sha: str) -> str:
     """Apply only the exact reviewed current-source resolution, otherwise stop."""
@@ -234,11 +252,9 @@ def _resolve_known_conflict(repo: Path, fork_sha: str, upstream_sha: str,
         raise MergeConflict(f"conflict content differs from reviewed resolution ({paths})")
 
     upstream = _run(repo, "show", f"{upstream_sha}:{expected_path}").stdout
-    resolved = upstream
-    for original, replacement in spec["upstream_to_resolved"]:
-        if resolved.count(original) != 1:
-            raise MergeConflict("upstream resolution anchor changed; preserving both source refs")
-        resolved = resolved.replace(original, replacement, 1)
+    resolved = _apply_replacements(upstream, spec["upstream_to_resolved"])
+    if _git_blob_sha(resolved) != spec["resolved_blob_sha"]:
+        raise MergeConflict("resolved blob differs from reviewed output; preserving both source refs")
     target = repo / expected_path
     target.write_text(resolved, encoding="utf-8", newline="")
     _run(repo, "add", "--", expected_path)
