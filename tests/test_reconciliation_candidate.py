@@ -203,7 +203,7 @@ class ReconciliationCandidateTests(unittest.TestCase):
 
     def test_candidate_adjustment_rejects_changed_input(self):
         target = self.repo / "selection.py"
-        target.write_text("current source\n", encoding="utf-8")
+        target.write_bytes(b"current source\n")
         git(self.repo, "add", "--", "selection.py")
         adjustment = {
             "path": "selection.py",
@@ -221,7 +221,7 @@ class ReconciliationCandidateTests(unittest.TestCase):
         outside = self.repo.parent / "outside-selection.py"
         outside.write_text("current source\n", encoding="utf-8")
         target = self.repo / "selection.py"
-        target.write_text("current source\n", encoding="utf-8")
+        target.write_bytes(b"current source\n")
         git(self.repo, "add", "--", "selection.py")
         target.unlink()
         target.symlink_to(outside)
@@ -241,10 +241,10 @@ class ReconciliationCandidateTests(unittest.TestCase):
         actual_parent = self.repo / "actual-parent"
         actual_parent.mkdir()
         external_target = actual_parent / "selection.py"
-        external_target.write_text("current source\n", encoding="utf-8")
+        external_target.write_bytes(b"current source\n")
         target = self.repo / "nested" / "selection.py"
         target.parent.mkdir()
-        target.write_text("current source\n", encoding="utf-8")
+        target.write_bytes(b"current source\n")
         git(self.repo, "add", "--", "nested/selection.py")
         target.unlink()
         target.parent.rmdir()
