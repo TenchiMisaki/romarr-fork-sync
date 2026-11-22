@@ -204,6 +204,7 @@ class ReconciliationCandidateTests(unittest.TestCase):
     def test_candidate_adjustment_rejects_changed_input(self):
         target = self.repo / "selection.py"
         target.write_text("current source\n", encoding="utf-8")
+        git(self.repo, "add", "--", "selection.py")
         adjustment = {
             "path": "selection.py",
             "input_blob_sha": "0" * 40,
@@ -214,6 +215,39 @@ class ReconciliationCandidateTests(unittest.TestCase):
             from scripts.reconciliation_candidate import _apply_candidate_adjustments
             _apply_candidate_adjustments(self.repo, (adjustment,))
         self.assertEqual(target.read_text(encoding="utf-8"), "current source\n")
+
+    def test_candidate_adjustment_rejects_symlink_target_without_writing_through_it(self):
+        from scripts.reconciliation_candidate import _apply_candidate_adjustments
+        outside = self.repo.parent / "outside-selection.py"
+        outside.write_text("current source\n", encoding="utf-8")
+        target = self.repo / "selection.py"
+        target.symlink_to(outside)
+        git(self.repo, "add", "--", "selection.py")
+        adjustment = {
+            "path": "selection.py",
+            "input_blob_sha": _git_blob_sha("current source\n"),
+            "resolved_blob_sha": _git_blob_sha("patched source\n"),
+            "replacements": (("current source\n", "patched source\n"),),
+        }
+        with self.assertRaisesRegex(MergeConflict, "not a stage-0 regular file"):
+            _apply_candidate_adjustments(self.repo, (adjustment,))
+        self.assertEqual(outside.read_text(encoding="utf-8"), "current source\n")
+        self.assertEqual(target.resolve(), outside.resolve())
+
+    def test_candidate_adjustment_rejects_crlf_index_preimage_before_decoding(self):
+        from scripts.reconciliation_candidate import _apply_candidate_adjustments
+        target = self.repo / "selection.py"
+        target.write_bytes(b"current source\r\n")
+        git(self.repo, "add", "--", "selection.py")
+        adjustment = {
+            "path": "selection.py",
+            "input_blob_sha": _git_blob_sha("current source\n"),
+            "resolved_blob_sha": _git_blob_sha("patched source\n"),
+            "replacements": (("current source\n", "patched source\n"),),
+        }
+        with self.assertRaisesRegex(MergeConflict, "candidate adjustment input changed"):
+            _apply_candidate_adjustments(self.repo, (adjustment,))
+        self.assertEqual(target.read_bytes(), b"current source\r\n")
 
     def test_production_resolution_matches_pinned_upstream_and_reviewed_output_blob(self):
         spec = KNOWN_CONFLICTS[(
