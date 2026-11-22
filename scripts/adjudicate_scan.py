@@ -15,21 +15,27 @@ PUBLIC_FIXTURE_BLOB = "8c6724d5ed3be5e3687a22cbc6aca533d435b96e"
 ALLOWED = {("generic-api-key", 23), ("generic-api-key", 50)}
 SOUNDTRACK_PATH = "tests/soundtracks_support.py"
 SOUNDTRACK_BLOB = "be5413a930121e137664633f64ddcbf482deccf9"
+PLUGIN_DASHBOARD_PATH = "tests/test_plugin_dashboard.py"
+PLUGIN_DASHBOARD_BLOB = "f9f0ff1ff351c79dbd7c19f9a12b710c5668c965"
 
 
-def evaluate(findings, fixture_blob, soundtrack_blob=None):
+def evaluate(findings, fixture_blob, soundtrack_blob=None, plugin_dashboard_blob=None):
     """Accept only approved exact public fixtures with independently hashed blobs."""
     if findings == []:
         return True, "no scanner findings"
-    if not isinstance(findings, list) or len(findings) not in (2, 3):
+    if not isinstance(findings, list) or len(findings) not in (2, 3, 4):
         return False, "unexpected finding count"
     if fixture_blob != PUBLIC_FIXTURE_BLOB:
         return False, "public test fixture blob differs"
     expected = {(PUBLIC_FIXTURE_PATH, rule, line) for rule, line in ALLOWED}
-    if len(findings) == 3:
+    if len(findings) >= 3:
         if soundtrack_blob != SOUNDTRACK_BLOB:
             return False, "approved soundtrack fixture blob differs or is unverified"
         expected.add((SOUNDTRACK_PATH, "generic-api-key", 18))
+    if len(findings) == 4:
+        if plugin_dashboard_blob != PLUGIN_DASHBOARD_BLOB:
+            return False, "approved plugin-dashboard fixture blob differs or is unverified"
+        expected.add((PLUGIN_DASHBOARD_PATH, "generic-api-key", 183))
     found = set()
     for item in findings:
         if not isinstance(item, dict):
@@ -49,6 +55,9 @@ def evaluate(findings, fixture_blob, soundtrack_blob=None):
         if location == SOUNDTRACK_PATH and (
                 type(item.get("EndLine")) is not int or item["EndLine"] != 18):
             return False, "unexpected soundtrack finding extent"
+        if location == PLUGIN_DASHBOARD_PATH and (
+                type(item.get("EndLine")) is not int or item["EndLine"] != 183):
+            return False, "unexpected plugin-dashboard finding extent"
         found.add(entry)
     if found != expected:
         return False, "missing approved fixture finding"
@@ -84,9 +93,14 @@ def main():
     findings = json.loads(args.report.read_text(encoding="utf-8"))
     totp_blob = fixture_blob(args.source, PUBLIC_FIXTURE_PATH)
     soundtrack_blob = None
-    if isinstance(findings, list) and len(findings) == 3:
+    plugin_dashboard_blob = None
+    if isinstance(findings, list) and len(findings) >= 3:
         soundtrack_blob = fixture_blob(args.source, SOUNDTRACK_PATH)
-    accepted, reason = evaluate(findings, totp_blob, soundtrack_blob)
+    if isinstance(findings, list) and len(findings) == 4:
+        plugin_dashboard_blob = fixture_blob(args.source, PLUGIN_DASHBOARD_PATH)
+    accepted, reason = evaluate(
+        findings, totp_blob, soundtrack_blob, plugin_dashboard_blob
+    )
     if not accepted:
         raise ValueError("Security gate failed: " + reason)
     if args.scanner_exit == 0 and findings:
@@ -95,6 +109,8 @@ def main():
     print("Exact TOTP fixture Git blob: " + PUBLIC_FIXTURE_BLOB)
     if soundtrack_blob is not None:
         print("Exact approved soundtrack fixture Git blob: " + SOUNDTRACK_BLOB)
+    if plugin_dashboard_blob is not None:
+        print("Exact approved plugin-dashboard fixture Git blob: " + PLUGIN_DASHBOARD_BLOB)
     print("Scope: local Git working tree only; separate history scan still required")
 
 
