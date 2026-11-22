@@ -65,6 +65,9 @@ on:
 permissions:
   contents: read
 
+# Cache access is granted only to the exact read and write jobs below.
+cache-mode: none
+
 concurrency:
   # Draft PR updates cannot cancel an independent review-ready full acceptance.
   # A newer review-ready commit still cancels obsolete acceptance for its PR.
@@ -73,6 +76,7 @@ concurrency:
 
 jobs:
   scheduled-source-check:
+    cache-mode: read
     # A scheduled check only starts the existing pinned scanner when upstream
     # has commits that the public fork has not yet incorporated.
     runs-on: ubuntu-24.04
@@ -671,6 +675,7 @@ jobs:
   windows-native:
     needs: [policy, candidate]
     runs-on: windows-latest
+    cache-mode: none
     timeout-minutes: 55
     permissions: {}
     steps:
@@ -750,6 +755,7 @@ jobs:
 
   scheduled-acceptance-cache:
     name: Record exact successful scheduled validation
+    cache-mode: write-only
     needs: [scheduled-source-check, policy, candidate, docker-smoke, windows-native]
     if: ${{ always() && github.event_name == 'schedule' && needs.scheduled-source-check.outputs.scan == 'true' && needs.policy.result == 'success' && needs.candidate.result == 'success' && needs.docker-smoke.result == 'success' && needs.windows-native.result == 'success' }}
     runs-on: ubuntu-24.04
