@@ -26,11 +26,14 @@ def decision(event: str, relation: str, cache_hit: str) -> tuple[bool, bool]:
     """Return (run_full_acceptance, exact_success_cache_hit)."""
     if event not in _EVENTS:
         raise ValueError("unsupported workflow event")
+    # Pull requests and manual runs do not need public scheduled-source outputs.
+    if event != "schedule":
+        return False, False
     if relation not in _RELATIONS:
         raise ValueError("unsupported source relation")
     if cache_hit not in {"", "true", "false"}:
         raise ValueError("invalid exact cache-hit value")
-    if event != "schedule" or relation != "diverged":
+    if relation != "diverged":
         return False, False
     hit = cache_hit == "true"
     return not hit, hit
