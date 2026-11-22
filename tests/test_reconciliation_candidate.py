@@ -400,11 +400,16 @@ class ReconciliationCandidateTests(unittest.TestCase):
         self.assertEqual(adjustment["path"], "romarr/selection.py")
         self.assertNotIn("input_blob_sha", adjustment)
         self.assertNotIn("resolved_blob_sha", adjustment)
-        self.assertIn("other_has_rom_evidence(release, platform)",
-                      adjustment["required_markers"])
-        self.assertIn("or pc_category or pc_other_evidence",
-                      adjustment["required_markers"])
-        self.assertIn("or pc_category):", adjustment["forbidden_markers"])
+        self.assertEqual(
+            adjustment["required_markers"],
+            (
+                `pc_other_evidence = (platform is not None and platform.slug == "win"
+                         and is_other_release(release)
+                         and other_has_rom_evidence(release, platform))`,
+                "or pc_category or pc_other_evidence):",
+            ),
+        )
+        self.assertEqual(adjustment["forbidden_markers"], ("or pc_category):",))
         fixture = Path(__file__).parent / "fixtures" / "chat_providers_upstream_4ac2156.py"
         upstream = fixture.read_text(encoding="utf-8")
         self.assertEqual(_git_blob_sha(upstream), spec["stage_blobs"][3])
