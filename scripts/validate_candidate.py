@@ -87,15 +87,57 @@ def run(*args, cwd=None, timeout=180, allow_failure=False):
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["GIT_CONFIG_GLOBAL"] = os.devnull
     env["GIT_NO_REPLACE_OBJECTS"] = "1"
-    result = subprocess.run(
-        list(args), cwd=cwd, env=env, text=True,
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        timeout=timeout, check=False,
-    )
+    try:
+        result = subprocess.run(
+            list(args), cwd=cwd, env=env, text=True,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            timeout=timeout, check=False,
+        )
+    except subprocess.TimeoutExpired:
+        raise CandidateBlocked(
+            f"Read-only candidate command timed out: {args[0]} after {timeout}s"
+        ) from None
+    except OSError as exc:
+        raise CandidateBlocked(
+            f"Read-only candidate command could not start: {args[0]} ({type(exc).__name__})"
+        ) from None
     if result.returncode and not allow_failure:
-        # Do not print remote command stderr; it may contain sensitive data.
-        raise CandidateBlocked(f"Read-only candidate command failed: {args[0]} ({result.returncode})")
+        # Never print Git stderr: remote and filesystem diagnostics may contain secrets.
+        reason = safe_git_failure_reason(result.stderr)
+        suffix = f"; {reason}" if reason else "; no safe diagnostic category recognized"
+        raise CandidateBlocked(
+            f"Read-only candidate command failed: {args[0]} ({result.returncode}){suffix}"
+        )
     return result
+
+
+def safe_git_failure_reason(stderr):
+    """Map Git stderr to fixed, non-sensitive diagnostic categories."""
+    message = str(stderr or "").casefold()
+    categories = (
+        (("could not resolve host", "temporary failure in name resolution",
+          "name or service not known"), "remote DNS lookup failed"),
+        (("failed to connect", "connection timed out", "connection refused"),
+         "remote connection failed"),
+        (("ssl certificate problem", "certificate verify failed",
+          "tls handshake"), "TLS certificate validation failed"),
+        (("couldn't find remote ref", "could not find remote ref"),
+         "requested remote ref is unavailable"),
+        (("not our ref", "unadvertised object"),
+         "requested remote object is unavailable"),
+        (("bad object", "not a valid object name", "not a commit object"),
+         "requested Git object is unavailable or malformed"),
+        (("could not lock", "index.lock"),
+         "Git repository lock could not be acquired"),
+        (("permission denied", "access denied"),
+         "read-only workspace access was denied"),
+        (("automatic merge failed", "conflict (content)", "unmerged files"),
+         "merge conflict requires reviewed resolution"),
+    )
+    for markers, category in categories:
+        if any(marker in message for marker in markers):
+            return category
+    return ""
 
 
 def git(workspace, *args, timeout=180, allow_failure=False):

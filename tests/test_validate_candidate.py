@@ -22,6 +22,78 @@ FORK_REST_SHA = "c" * 40
 
 
 class CandidateEntryPointTests(unittest.TestCase):
+    def test_git_failure_reports_safe_category_without_raw_stderr(self):
+        sensitive_stderr = (
+            "fatal: unable to access https://user:ghp_secret-token@github.com/repo.git: "
+            "Could not resolve host: github.com"
+        )
+        with mock.patch.object(
+            candidate.subprocess, "run",
+            return_value=SimpleNamespace(
+                stdout="", stderr=sensitive_stderr, returncode=128,
+            ),
+        ):
+            with self.assertRaises(candidate.CandidateBlocked) as caught:
+                candidate.run("git", "fetch", "upstream", "a" * 40)
+        message = str(caught.exception)
+        self.assertIn("remote DNS lookup failed", message)
+        self.assertNotIn("ghp_secret-token", message)
+        self.assertNotIn("https://", message)
+
+    def test_file_creation_permission_error_is_not_a_lock_failure(self):
+        with mock.patch.object(
+            candidate.subprocess, "run",
+            return_value=SimpleNamespace(
+                stdout="", stderr="error: unable to create report.txt: Permission denied",
+                returncode=128,
+            ),
+        ):
+            with self.assertRaises(candidate.CandidateBlocked) as caught:
+                candidate.run("git", "checkout", "upstream/main")
+        self.assertIn("read-only workspace access was denied", str(caught.exception))
+        self.assertNotIn("lock", str(caught.exception).casefold())
+
+    def test_git_failure_omits_unrecognized_stderr(self):
+        sensitive_stderr = "fatal: opaque failure with token=super-secret-value"
+        with mock.patch.object(
+            candidate.subprocess, "run",
+            return_value=SimpleNamespace(
+                stdout="", stderr=sensitive_stderr, returncode=128,
+            ),
+        ):
+            with self.assertRaises(candidate.CandidateBlocked) as caught:
+                candidate.run("git", "fetch")
+        self.assertIn("no safe diagnostic category recognized", str(caught.exception))
+        self.assertNotIn("super-secret-value", str(caught.exception))
+
+    def test_git_timeout_names_operation_without_echoing_process_output(self):
+        with mock.patch.object(
+            candidate.subprocess, "run",
+            side_effect=candidate.subprocess.TimeoutExpired(
+                ["git", "fetch"], 7, stderr="token=super-secret-value",
+            ),
+        ):
+            with self.assertRaises(candidate.CandidateBlocked) as caught:
+                candidate.run("git", "fetch", timeout=7)
+        self.assertEqual(
+            str(caught.exception),
+            "Read-only candidate command timed out: git after 7s",
+        )
+        self.assertNotIn("super-secret-value", str(caught.exception))
+
+    def test_git_start_failure_reports_safe_exception_type(self):
+        with mock.patch.object(
+            candidate.subprocess, "run",
+            side_effect=FileNotFoundError("private local path"),
+        ):
+            with self.assertRaises(candidate.CandidateBlocked) as caught:
+                candidate.run("git", "fetch")
+        self.assertEqual(
+            str(caught.exception),
+            "Read-only candidate command could not start: git (FileNotFoundError)",
+        )
+        self.assertNotIn("private local path", str(caught.exception))
+
     def test_rest_main_requires_exact_ref_and_rejects_redirects(self):
         url = "https://api.github.com/repos/BlizzHacker/romarr/git/ref/heads/main"
         response = mock.MagicMock()
