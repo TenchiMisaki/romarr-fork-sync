@@ -3,7 +3,7 @@
 
 The exporter appends a unique synthetic canary to each raw blob. A hidden MIME
 or archive skip therefore produces a missing finding instead of a false PASS.
-All expected canaries remain mandatory. One owner-approved exact public synthetic\nsoundtrack fixture blob/rule/line is accepted; every other extra finding blocks.
+All expected canaries remain mandatory. Two owner-approved exact public synthetic\ntest fixture blob/rule/line findings are accepted; every other extra finding blocks.
 """
 import argparse
 import json
@@ -14,6 +14,7 @@ import sys
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 
 APPROVED_SOUNDTRACK_BLOB = "be5413a930121e137664633f64ddcbf482deccf9"
+APPROVED_PLUGIN_DASHBOARD_BLOB = "f9f0ff1ff351c79dbd7c19f9a12b710c5668c965"
 
 
 def verify(inventory, findings, scanner_exit):
@@ -43,24 +44,33 @@ def verify(inventory, findings, scanner_exit):
         if scanner_exit != 0 or findings not in (None, []):
             raise ValueError("Empty history scanner result contradicts zero-blob inventory")
         return 0
-    approved_path = "/source/" + APPROVED_SOUNDTRACK_BLOB + ".txt"
-    fixture_expected = approved_path in expected
-    required_count = len(expected) + int(fixture_expected)
+    approved_fixtures = {
+        "/source/" + APPROVED_SOUNDTRACK_BLOB + ".txt":
+            ("generic-api-key", 18),
+        "/source/" + APPROVED_PLUGIN_DASHBOARD_BLOB + ".txt":
+            ("generic-api-key", 183),
+    }
+    fixtures_expected = {
+        path: metadata for path, metadata in approved_fixtures.items()
+        if path in expected
+    }
+    required_count = len(expected) + len(fixtures_expected)
     if (type(scanner_exit) is not int or scanner_exit != 1
             or not isinstance(findings, list) or len(findings) != required_count):
         raise ValueError("Scanner exit/findings do not cover every outgoing blob")
     found = set()
-    fixture_seen = False
+    fixture_seen = set()
     for finding in findings:
         if not isinstance(finding, dict):
             raise ValueError("Malformed scanner finding")
         path = finding.get("File")
-        if (fixture_expected and not fixture_seen and path == approved_path
-                and finding.get("RuleID") == "generic-api-key"
+        fixture = fixtures_expected.get(path)
+        if (fixture is not None and path not in fixture_seen
+                and finding.get("RuleID") == fixture[0]
                 and type(finding.get("StartLine")) is int
                 and type(finding.get("EndLine")) is int
-                and finding["StartLine"] == finding["EndLine"] == 18):
-            fixture_seen = True
+                and finding["StartLine"] == finding["EndLine"] == fixture[1]):
+            fixture_seen.add(path)
             continue
         if (path not in expected or path in found
                 or finding.get("RuleID") != "github-pat"
@@ -68,7 +78,7 @@ def verify(inventory, findings, scanner_exit):
                 or finding["StartLine"] != expected[path]):
             raise ValueError("Unexpected real finding or missing per-blob canary")
         found.add(path)
-    if found != set(expected) or fixture_seen != fixture_expected:
+    if found != set(expected) or fixture_seen != set(fixtures_expected):
         raise ValueError("Incomplete per-blob scan coverage")
     return len(expected)
 
