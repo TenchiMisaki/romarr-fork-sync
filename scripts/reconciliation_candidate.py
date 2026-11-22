@@ -10,6 +10,7 @@ import hashlib
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -172,7 +173,8 @@ KNOWN_CONFLICTS = {
 }
 
 
-def _run(repo: Path, *args: str, allow_failure: bool = False) -> subprocess.CompletedProcess[str]:
+def _run(repo: Path, *args: str, allow_failure: bool = False,
+         text: bool = True) -> subprocess.CompletedProcess:
     env = os.environ.copy()
     for key in tuple(env):
         if key.startswith("GIT_") or key in {
@@ -188,7 +190,7 @@ def _run(repo: Path, *args: str, allow_failure: bool = False) -> subprocess.Comp
     })
     try:
         result = subprocess.run(
-            ["git", *args], cwd=repo, env=env, text=True,
+            ["git", *args], cwd=repo, env=env, text=text,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180, check=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -263,20 +265,57 @@ def _git_blob_sha(content: str) -> str:
 
 def _apply_candidate_adjustments(repo: Path, adjustments: tuple[dict, ...]) -> None:
     """Apply exact, hash-pinned compatibility edits to a reviewed merge result."""
+    repo_root = repo.resolve(strict=True)
     for adjustment in adjustments:
         path = adjustment["path"]
-        target = repo / path
+        entries = _run(repo, "ls-files", "--stage", "--", path).stdout.splitlines()
+        if len(entries) != 1:
+            raise MergeConflict("candidate adjustment requires one stage-0 index entry; preserving both source refs")
         try:
-            content = target.read_text(encoding="utf-8")
-        except (OSError, UnicodeError):
-            raise MergeConflict("candidate adjustment source is unavailable; preserving both source refs") from None
-        if _git_blob_sha(content) != adjustment["input_blob_sha"]:
+            metadata, staged_path = entries[0].split("\t", 1)
+            mode, input_blob, stage = metadata.split()
+        except ValueError:
+            raise MergeConflict("candidate adjustment index entry is invalid; preserving both source refs") from None
+        if (staged_path != path or mode not in {"100644", "100755"} or stage != "0"):
+            raise MergeConflict("candidate adjustment source is not a stage-0 regular file; preserving both source refs")
+        if input_blob != adjustment["input_blob_sha"]:
             raise MergeConflict("candidate adjustment input changed; preserving both source refs")
+
+        target = repo_root / path
+        try:
+            if not stat.S_ISREG(target.lstat().st_mode):
+                raise MergeConflict("candidate adjustment source is not a regular file; preserving both source refs")
+            target.parent.resolve(strict=True).relative_to(repo_root)
+            cursor = target.parent
+            while cursor != repo_root:
+                if cursor.is_symlink():
+                    raise MergeConflict("candidate adjustment path contains a symlink; preserving both source refs")
+                cursor = cursor.parent
+            target.resolve(strict=True).relative_to(repo_root)
+            indexed_bytes = _run(repo, "cat-file", "blob", input_blob, text=False).stdout
+            if target.read_bytes() != indexed_bytes:
+                raise MergeConflict("candidate adjustment worktree differs from its index blob; preserving both source refs")
+            content = indexed_bytes.decode("utf-8")
+        except MergeConflict:
+            raise
+        except (OSError, UnicodeError, ValueError):
+            raise MergeConflict("candidate adjustment source is unavailable; preserving both source refs") from None
         resolved = _apply_replacements(content, adjustment["replacements"])
         if _git_blob_sha(resolved) != adjustment["resolved_blob_sha"]:
             raise MergeConflict("candidate adjustment output changed; preserving both source refs")
-        target.write_text(resolved, encoding="utf-8", newline="")
+        target.write_bytes(resolved.encode("utf-8"))
         _run(repo, "add", "--", path)
+        staged = _run(repo, "ls-files", "--stage", "--", path).stdout.splitlines()
+        if len(staged) != 1:
+            raise MergeConflict("candidate adjustment did not stage one regular file; preserving both source refs")
+        try:
+            metadata, staged_path = staged[0].split("\t", 1)
+            mode, blob, stage = metadata.split()
+        except ValueError:
+            raise MergeConflict("candidate adjustment index entry is invalid; preserving both source refs") from None
+        if (staged_path != path or mode not in {"100644", "100755"} or stage != "0"
+                or blob != adjustment["resolved_blob_sha"]):
+            raise MergeConflict("candidate adjustment staged object differs from its pin; preserving both source refs")
 
 
 def _resolve_known_conflict(repo: Path, fork_sha: str, upstream_sha: str,
