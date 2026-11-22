@@ -149,8 +149,17 @@ KNOWN_CONFLICTS = {
         "candidate_adjustments": (
             {
                 "path": "romarr/selection.py",
-                "input_blob_sha": "a4418cbe44d05662fe661339ec9073e20d4ac561",
-                "resolved_blob_sha": "87bd7c3ec380a2dac5f7f592478ff9a30391eb47",
+                # Match the reviewed behavior seam, not the entire upstream file
+                # identity. This preserves unrelated upstream edits while the
+                # required postconditions and candidate acceptance tests remain
+                # authoritative.
+                "required_markers": (
+                    "pc_other_evidence = (platform is not None and platform.slug == \"win\"",
+                    "and is_other_release(release)",
+                    "other_has_rom_evidence(release, platform)",
+                    "or pc_category or pc_other_evidence",
+                ),
+                "forbidden_markers": ("or pc_category):",),
                 "replacements": (
                     (
                         """    pc_category = (platform is not None and platform.slug == "win"
@@ -263,9 +272,22 @@ def _git_blob_sha(content: str) -> str:
     return hashlib.sha1(header + data).hexdigest()
 
 
-def _apply_candidate_adjustments(repo: Path, adjustments: tuple[dict, ...]) -> None:
-    """Apply exact, hash-pinned compatibility edits to a reviewed merge result."""
+def _adjustment_contract_satisfied(content: str, adjustment: dict) -> bool:
+    """Check the reviewed postconditions that make a repair safe to reuse."""
+    required = adjustment.get("required_markers", ())
+    forbidden = adjustment.get("forbidden_markers", ())
+    if (not isinstance(required, (tuple, list))
+            or not isinstance(forbidden, (tuple, list))
+            or any(not isinstance(value, str) or not value for value in (*required, *forbidden))):
+        raise MergeConflict("candidate adjustment contract is invalid; preserving both source refs")
+    return (all(marker in content for marker in required)
+            and all(marker not in content for marker in forbidden))
+
+
+def _apply_candidate_adjustments(repo: Path, adjustments: tuple[dict, ...]) -> bool:
+    """Apply bounded, anchor-based compatibility edits to a reviewed merge result."""
     repo_root = repo.resolve(strict=True)
+    changed = False
     for adjustment in adjustments:
         path = adjustment["path"]
         entries = _run(repo, "ls-files", "--stage", "--", path).stdout.splitlines()
@@ -278,7 +300,8 @@ def _apply_candidate_adjustments(repo: Path, adjustments: tuple[dict, ...]) -> N
             raise MergeConflict("candidate adjustment index entry is invalid; preserving both source refs") from None
         if (staged_path != path or mode not in {"100644", "100755"} or stage != "0"):
             raise MergeConflict("candidate adjustment source is not a stage-0 regular file; preserving both source refs")
-        if input_blob != adjustment["input_blob_sha"]:
+        expected_input_blob = adjustment.get("input_blob_sha")
+        if expected_input_blob is not None and input_blob != expected_input_blob:
             raise MergeConflict("candidate adjustment input changed; preserving both source refs")
 
         target = repo_root / path
@@ -300,11 +323,22 @@ def _apply_candidate_adjustments(repo: Path, adjustments: tuple[dict, ...]) -> N
             raise
         except (OSError, UnicodeError, ValueError):
             raise MergeConflict("candidate adjustment source is unavailable; preserving both source refs") from None
-        resolved = _apply_replacements(content, adjustment["replacements"])
-        if _git_blob_sha(resolved) != adjustment["resolved_blob_sha"]:
+        try:
+            resolved = _apply_replacements(content, adjustment["replacements"])
+        except MergeConflict:
+            if _adjustment_contract_satisfied(content, adjustment):
+                # Upstream already carries the reviewed behavior. Treat it as
+                # satisfied without rewriting newer source.
+                continue
+            raise
+        if not _adjustment_contract_satisfied(resolved, adjustment):
+            raise MergeConflict("candidate adjustment postconditions failed; preserving both source refs")
+        expected_output_blob = adjustment.get("resolved_blob_sha")
+        if expected_output_blob is not None and _git_blob_sha(resolved) != expected_output_blob:
             raise MergeConflict("candidate adjustment output changed; preserving both source refs")
         target.write_bytes(resolved.encode("utf-8"))
         _run(repo, "add", "--", path)
+        changed = True
         staged = _run(repo, "ls-files", "--stage", "--", path).stdout.splitlines()
         if len(staged) != 1:
             raise MergeConflict("candidate adjustment did not stage one regular file; preserving both source refs")
@@ -316,6 +350,7 @@ def _apply_candidate_adjustments(repo: Path, adjustments: tuple[dict, ...]) -> N
         if (staged_path != path or mode not in {"100644", "100755"} or stage != "0"
                 or blob != adjustment["resolved_blob_sha"]):
             raise MergeConflict("candidate adjustment staged object differs from its pin; preserving both source refs")
+    return changed
 
 
 def _resolve_known_conflict(repo: Path, fork_sha: str, upstream_sha: str,
@@ -390,6 +425,24 @@ def prepare(repo: Path, fork_sha: str, upstream_sha: str) -> dict[str, str]:
             )
         else:
             raise ReconciliationBlocked(f"merge failed without a conflict ({outcome.returncode})")
+    else:
+        # Candidate compatibility rules are independent of Git's textual
+        # conflict detector. Apply reviewed rules after clean merges too, so a
+        # clean merge cannot silently drop a fork behavior contract.
+        spec = KNOWN_CONFLICTS.get((fork_sha, base))
+        if spec is not None and spec.get("candidate_adjustments"):
+            if (base != spec.get("merge_base_sha")
+                    or not _ancestor(repo, spec["upstream_anchor_sha"], upstream_sha)):
+                raise MergeConflict("candidate repair source is outside its reviewed ancestry")
+            changed = _apply_candidate_adjustments(
+                repo, spec["candidate_adjustments"]
+            )
+            if changed:
+                _run(
+                    repo, "-c", "user.name=ROMarr Reconciliation Candidate",
+                    "-c", "user.email=reconciliation@users.noreply.github.com",
+                    "-c", "core.hooksPath=/dev/null", "commit", "--amend", "--no-edit",
+                )
 
     candidate = _run(repo, "rev-parse", "--verify", "HEAD").stdout.strip()
     tree = _run(repo, "rev-parse", "--verify", "HEAD^{tree}").stdout.strip()
