@@ -185,11 +185,16 @@ class ReconciliationCandidateTests(unittest.TestCase):
                 prepare(self.repo, fork, upstream)
 
     def test_production_resolution_matches_pinned_upstream_and_reviewed_output_blob(self):
-        pair = (
+        previous_pair = (
             "b31743a7fb55613996c4f9156d572fd5314a83bc",
             "4ac2156027eefe3e714210d94e5e5cae669f4f12",
         )
-        spec = KNOWN_CONFLICTS[pair]
+        current_pair = (
+            "b31743a7fb55613996c4f9156d572fd5314a83bc",
+            "7d87a9eeca29b2825d8984774b90803b7ed48f72",
+        )
+        spec = KNOWN_CONFLICTS[current_pair]
+        self.assertIs(spec, KNOWN_CONFLICTS[previous_pair])
         fixture = Path(__file__).parent / "fixtures" / "chat_providers_upstream_4ac2156.py"
         upstream = fixture.read_text(encoding="utf-8")
         self.assertEqual(_git_blob_sha(upstream), spec["stage_blobs"][3])
