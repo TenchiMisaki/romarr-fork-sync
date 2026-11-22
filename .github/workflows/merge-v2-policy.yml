@@ -1,4 +1,4 @@
-name: ROMarr fork sync v2 policy and review-ready full acceptance
+name: ROMarr fork sync v2 policy and scheduled candidate acceptance
 
 on:
   pull_request:
@@ -230,11 +230,11 @@ jobs:
           fi
 
   candidate:
-    # Draft updates run fast controller policy tests only. A review-ready PR
-    # runs the complete candidate, Docker, Windows and transfer acceptance.
-    # An older-head full pass never validates a newer draft head.
+    # Controller PRs run the complete controller policy suite in the policy job.
+    # Application-candidate acceptance runs on verified scheduled divergence or
+    # explicit dispatch; controller-only changes do not rebuild unrelated source.
     needs: [scheduled-source-check]
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && needs.scheduled-source-check.outputs.scan == 'true') || (github.event_name == 'pull_request' && github.event.pull_request.draft == false) }}
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && needs.scheduled-source-check.outputs.scan == 'true') }}
     outputs:
       candidate_sha: ${{ steps.pin.outputs.candidate_sha }}
       candidate_tree_sha: ${{ steps.pin.outputs.candidate_tree_sha }}
