@@ -1,8 +1,11 @@
 """Real temporary-Git integration tests for the no-publish merge builder."""
 from pathlib import Path
+import importlib.util
 import os
 import subprocess
+import sys
 import tempfile
+import types
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -197,6 +200,42 @@ class ReconciliationCandidateTests(unittest.TestCase):
         self.assertIn("pending: dict[int, dict] = {}", resolved)
         self.assertIn("Provider API keys require HTTPS outside loopback.", resolved)
         self.assertIn('cfg.get("_reply_deadline", float("inf"))', resolved)
+
+    def test_production_stream_parser_accepts_cr_lf_and_split_crlf_sse(self):
+        pair = (
+            "b31743a7fb55613996c4f9156d572fd5314a83bc",
+            "4ac2156027eefe3e714210d94e5e5cae669f4f12",
+        )
+        fixture = Path(__file__).parent / "fixtures" / "chat_providers_upstream_4ac2156.py"
+        spec = KNOWN_CONFLICTS[pair]
+        resolved = _apply_replacements(fixture.read_text(encoding="utf-8"),
+                                       spec["upstream_to_resolved"])
+        module_path = Path(self.temp.name) / "resolved_chat_providers.py"
+        module_path.write_text(resolved, encoding="utf-8")
+        class RequestException(Exception):
+            pass
+
+        requests_stub = types.ModuleType("requests")
+        requests_stub.RequestException = RequestException
+        module_spec = importlib.util.spec_from_file_location("resolved_chat_providers", module_path)
+        module = importlib.util.module_from_spec(module_spec)
+        with mock.patch.dict(sys.modules, {"requests": requests_stub}):
+            module_spec.loader.exec_module(module)
+
+        class Response:
+            def __init__(self, chunks):
+                self.chunks = chunks
+
+            def iter_content(self, chunk_size=1024):
+                return iter(self.chunks)
+
+            def close(self):
+                pass
+
+        chunks = [b'data: {"one": 1}\r', b'\ndata: {"two": 2}\rdata: [DONE]\r']
+        self.assertEqual(list(module._sse(Response(chunks))), [{"one": 1}, {"two": 2}])
+        with self.assertRaisesRegex(module.ProviderError, "reply deadline"):
+            list(module._lines(Response([b"late"]), deadline=0))
 
     def test_stale_or_malformed_live_source_evidence_fails_closed(self):
         other = "f" * 40
