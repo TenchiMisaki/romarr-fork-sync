@@ -39,7 +39,7 @@ KNOWN_CONFLICTS = {
             2: "38e42aa022aaa1f6cad8ece63507ee974584c9a5",
             3: "677d80f36a3c2d23964f9db312e44661fdce55d8",
         },
-        "resolved_blob_sha": "e47ecb2b06d91e06ca1fdc71d2987d0b4c569959",
+        "resolved_blob_sha": "394c437acacfdcefb0fd026b92e38508c500b23c",
         "upstream_to_resolved": (
             ("import json\n", "import json\nimport time\n"),
             (
@@ -97,17 +97,26 @@ KNOWN_CONFLICTS = {
             chunks = (line if isinstance(line, bytes) else str(line).encode("utf-8")
                       for line in line_reader(chunk_size=1024, decode_unicode=False))
             chunks = (line + b"\\n" for line in chunks)
+        skip_lf = False
         for chunk in chunks:
             if time.monotonic() > deadline:
                 raise ProviderError("Stopped: the provider stream exceeded the reply deadline.")
-            parts = chunk.split(b"\\n")
-            for index, part in enumerate(parts):
-                if len(pending) + len(part) > MAX_LINE:
-                    raise ProviderError("The provider sent an oversized stream line.")
-                pending.extend(part)
-                if index < len(parts) - 1:
-                    yield pending.decode("utf-8", "replace").rstrip("\\r")
+            for byte in chunk:
+                if skip_lf:
+                    skip_lf = False
+                    if byte == 10:
+                        continue
+                if byte == 13:
+                    yield pending.decode("utf-8", "replace")
                     pending.clear()
+                    skip_lf = True
+                elif byte == 10:
+                    yield pending.decode("utf-8", "replace")
+                    pending.clear()
+                else:
+                    if len(pending) >= MAX_LINE:
+                        raise ProviderError("The provider sent an oversized stream line.")
+                    pending.append(byte)
         if pending:
             yield pending.decode("utf-8", "replace").rstrip("\\r")
     except requests.RequestException:
