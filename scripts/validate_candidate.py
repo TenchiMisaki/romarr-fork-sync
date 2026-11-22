@@ -127,7 +127,7 @@ def safe_git_failure_reason(stderr):
          "requested remote object is unavailable"),
         (("bad object", "not a valid object name", "not a commit object"),
          "requested Git object is unavailable or malformed"),
-        (("could not lock", "index.lock", "unable to create"),
+        (("could not lock", "index.lock"),
          "Git repository lock could not be acquired"),
         (("permission denied", "access denied"),
          "read-only workspace access was denied"),
