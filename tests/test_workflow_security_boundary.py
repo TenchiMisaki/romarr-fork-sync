@@ -25,11 +25,30 @@ class WorkflowIsolationTests(unittest.TestCase):
         self.assertIn('comparison_path = f"/repos/BlizzHacker/romarr/compare/{upstream}...TenchiMisaki:{fork}"', scheduled)
         self.assertIn("comparison = read(comparison_path)", scheduled)
         self.assertNotIn("compare/main...TenchiMisaki:main", scheduled)
-        self.assertIn('scan = "true" if relation == "diverged" else "false"', scheduled)
+        self.assertIn("scripts/scheduled_acceptance_cache.py", scheduled)
+        self.assertIn('os.environ["GITHUB_SHA"]', scheduled)
+        self.assertIn("actions/cache/restore@v6", scheduled)
+        self.assertIn("lookup-only: true", scheduled)
+        self.assertIn("steps.cache.outputs.cache-hit", scheduled)
+        self.assertIn("steps.check.outputs.relation == 'diverged'", scheduled)
+        self.assertIn("scripts/scheduled_acceptance_cache.py decide", scheduled)
         self.assertIn("needs.scheduled-source-check.outputs.scan == 'true'", data)
         self.assertIn("contents: read", data)
         self.assertNotIn("contents: write", data)
         self.assertNotIn("ROMARR_FORK_TOKEN", data)
+
+    def test_success_marker_requires_all_scheduled_acceptance_jobs(self):
+        data = WORKFLOW.read_text(encoding="utf-8")
+        cache = data[data.index("\\n  scheduled-acceptance-cache:\\n"):data.index("\\n  promotion-preflight:\\n")]
+        self.assertIn("github.event_name == 'schedule'", cache)
+        for job in ("scheduled-source-check", "policy", "candidate", "docker-smoke", "windows-native"):
+            self.assertIn(f"needs.{job}.result == 'success'", cache)
+        self.assertIn('test "$EXPECTED_FORK" = "$CANDIDATE_FORK"', cache)
+        self.assertIn('test "$EXPECTED_UPSTREAM" = "$CANDIDATE_UPSTREAM"', cache)
+        self.assertIn("actions/cache/save@v6", cache)
+        self.assertIn("needs.scheduled-source-check.outputs.cache_key", cache)
+        self.assertIn("contents: read", data)
+        self.assertNotIn("contents: write", data)
 
     def test_candidate_workflow_has_no_publication_operation(self):
         data = WORKFLOW.read_text(encoding="utf-8").lower()
