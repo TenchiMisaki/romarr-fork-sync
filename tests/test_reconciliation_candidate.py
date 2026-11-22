@@ -159,6 +159,15 @@ class ReconciliationCandidateTests(unittest.TestCase):
                 ("for event in _sse(response):",
                  'for event in _sse(response, cfg.get("_reply_deadline", float("inf"))):'),
             ),
+            "candidate_adjustments": (
+                {
+                    "path": "future.txt",
+                    "input_blob_sha": _git_blob_sha("ordinary upstream advancement\n"),
+                    "resolved_blob_sha": _git_blob_sha("ordinary upstream advancement\nreconciled\n"),
+                    "replacements": (("ordinary upstream advancement\n",
+                                      "ordinary upstream advancement\nreconciled\n"),),
+                },
+            ),
         }
         spec["resolved_blob_sha"] = _git_blob_sha(
             _apply_replacements(upstream_content, spec["upstream_to_resolved"])
@@ -174,7 +183,7 @@ class ReconciliationCandidateTests(unittest.TestCase):
                              result["candidate_sha"]).stdout.strip().split(),
                          [result["candidate_sha"], fork, upstream])
         self.assertEqual((self.repo / "future.txt").read_text(encoding="utf-8"),
-                         "ordinary upstream advancement\n")
+                         "ordinary upstream advancement\nreconciled\n")
 
     def test_reviewed_conflict_resolution_rejects_changed_stage_blobs(self):
         from scripts import reconciliation_candidate as builder
@@ -192,6 +201,111 @@ class ReconciliationCandidateTests(unittest.TestCase):
             with self.assertRaisesRegex(MergeConflict, "conflict content differs"):
                 prepare(self.repo, fork, upstream)
 
+    def test_candidate_adjustment_rejects_changed_input(self):
+        target = self.repo / "selection.py"
+        target.write_text("current source\n", encoding="utf-8")
+        git(self.repo, "add", "--", "selection.py")
+        adjustment = {
+            "path": "selection.py",
+            "input_blob_sha": "0" * 40,
+            "resolved_blob_sha": _git_blob_sha("patched source\n"),
+            "replacements": (("current source\n", "patched source\n"),),
+        }
+        with self.assertRaisesRegex(MergeConflict, "candidate adjustment input changed"):
+            from scripts.reconciliation_candidate import _apply_candidate_adjustments
+            _apply_candidate_adjustments(self.repo, (adjustment,))
+        self.assertEqual(target.read_text(encoding="utf-8"), "current source\n")
+
+    def test_candidate_adjustment_rejects_symlink_target_without_writing_through_it(self):
+        from scripts.reconciliation_candidate import _apply_candidate_adjustments
+        outside = self.repo.parent / "outside-selection.py"
+        outside.write_text("current source\n", encoding="utf-8")
+        target = self.repo / "selection.py"
+        target.write_text("current source\n", encoding="utf-8")
+        git(self.repo, "add", "--", "selection.py")
+        target.unlink()
+        target.symlink_to(outside)
+        adjustment = {
+            "path": "selection.py",
+            "input_blob_sha": _git_blob_sha("current source\n"),
+            "resolved_blob_sha": _git_blob_sha("patched source\n"),
+            "replacements": (("current source\n", "patched source\n"),),
+        }
+        with self.assertRaisesRegex(MergeConflict, "not a regular file"):
+            _apply_candidate_adjustments(self.repo, (adjustment,))
+        self.assertEqual(outside.read_text(encoding="utf-8"), "current source\n")
+        self.assertEqual(target.resolve(), outside.resolve())
+
+    def test_candidate_adjustment_rejects_symlinked_ancestor_without_writing_through_it(self):
+        from scripts.reconciliation_candidate import _apply_candidate_adjustments
+        actual_parent = self.repo / "actual-parent"
+        actual_parent.mkdir()
+        external_target = actual_parent / "selection.py"
+        external_target.write_text("current source\n", encoding="utf-8")
+        target = self.repo / "nested" / "selection.py"
+        target.parent.mkdir()
+        target.write_text("current source\n", encoding="utf-8")
+        git(self.repo, "add", "--", "nested/selection.py")
+        target.unlink()
+        target.parent.rmdir()
+        target.parent.symlink_to(actual_parent, target_is_directory=True)
+        adjustment = {
+            "path": "nested/selection.py",
+            "input_blob_sha": _git_blob_sha("current source\n"),
+            "resolved_blob_sha": _git_blob_sha("patched source\n"),
+            "replacements": (("current source\n", "patched source\n"),),
+        }
+        with self.assertRaisesRegex(MergeConflict, "path contains a symlink"):
+            _apply_candidate_adjustments(self.repo, (adjustment,))
+        self.assertEqual(external_target.read_text(encoding="utf-8"), "current source\n")
+
+    def test_candidate_adjustment_rejects_worktree_crlf_when_index_has_pinned_lf_blob(self):
+        from scripts.reconciliation_candidate import _apply_candidate_adjustments
+        target = self.repo / "selection.py"
+        target.write_bytes(b"current source\n")
+        git(self.repo, "add", "--", "selection.py")
+        target.write_bytes(b"current source\r\n")
+        adjustment = {
+            "path": "selection.py",
+            "input_blob_sha": _git_blob_sha("current source\n"),
+            "resolved_blob_sha": _git_blob_sha("patched source\n"),
+            "replacements": (("current source\n", "patched source\n"),),
+        }
+        with self.assertRaisesRegex(MergeConflict, "worktree differs from its index blob"):
+            _apply_candidate_adjustments(self.repo, (adjustment,))
+        self.assertEqual(target.read_bytes(), b"current source\r\n")
+
+    def test_candidate_adjustment_applies_to_pinned_lf_blob(self):
+        from scripts.reconciliation_candidate import _apply_candidate_adjustments
+        target = self.repo / "selection.py"
+        target.write_bytes(b"current source\n")
+        git(self.repo, "add", "--", "selection.py")
+        adjustment = {
+            "path": "selection.py",
+            "input_blob_sha": _git_blob_sha("current source\n"),
+            "resolved_blob_sha": _git_blob_sha("patched source\n"),
+            "replacements": (("current source\n", "patched source\n"),),
+        }
+        _apply_candidate_adjustments(self.repo, (adjustment,))
+        self.assertEqual(target.read_bytes(), b"patched source\n")
+        entry = git(self.repo, "ls-files", "--stage", "--", "selection.py").stdout
+        self.assertIn(_git_blob_sha("patched source\n"), entry)
+
+    def test_candidate_adjustment_rejects_crlf_index_preimage_before_decoding(self):
+        from scripts.reconciliation_candidate import _apply_candidate_adjustments
+        target = self.repo / "selection.py"
+        target.write_bytes(b"current source\r\n")
+        git(self.repo, "add", "--", "selection.py")
+        adjustment = {
+            "path": "selection.py",
+            "input_blob_sha": _git_blob_sha("current source\n"),
+            "resolved_blob_sha": _git_blob_sha("patched source\n"),
+            "replacements": (("current source\n", "patched source\n"),),
+        }
+        with self.assertRaisesRegex(MergeConflict, "candidate adjustment input changed"):
+            _apply_candidate_adjustments(self.repo, (adjustment,))
+        self.assertEqual(target.read_bytes(), b"current source\r\n")
+
     def test_production_resolution_matches_pinned_upstream_and_reviewed_output_blob(self):
         spec = KNOWN_CONFLICTS[(
             "b31743a7fb55613996c4f9156d572fd5314a83bc",
@@ -199,6 +313,14 @@ class ReconciliationCandidateTests(unittest.TestCase):
         )]
         self.assertEqual(spec["upstream_anchor_sha"],
                          "4ac2156027eefe3e714210d94e5e5cae669f4f12")
+        adjustment, = spec["candidate_adjustments"]
+        self.assertEqual(adjustment["path"], "romarr/selection.py")
+        self.assertEqual(adjustment["input_blob_sha"],
+                         "a4418cbe44d05662fe661339ec9073e20d4ac561")
+        self.assertEqual(adjustment["resolved_blob_sha"],
+                         "87bd7c3ec380a2dac5f7f592478ff9a30391eb47")
+        self.assertIn("other_has_rom_evidence(release, platform)",
+                      adjustment["replacements"][0][1])
         fixture = Path(__file__).parent / "fixtures" / "chat_providers_upstream_4ac2156.py"
         upstream = fixture.read_text(encoding="utf-8")
         self.assertEqual(_git_blob_sha(upstream), spec["stage_blobs"][3])
