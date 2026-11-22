@@ -8,7 +8,8 @@ from types import SimpleNamespace
 from unittest import mock
 
 from scripts.reconciliation_candidate import (
-    MergeConflict, ReconciliationBlocked, classify, prepare, require_stable_tips,
+    KNOWN_CONFLICTS, MergeConflict, ReconciliationBlocked, _apply_replacements,
+    _git_blob_sha, classify, prepare, require_stable_tips,
 )
 
 
@@ -152,6 +153,9 @@ class ReconciliationCandidateTests(unittest.TestCase):
                  'for event in _sse(response, cfg.get("_reply_deadline", float("inf"))):'),
             ),
         }
+        spec["resolved_blob_sha"] = _git_blob_sha(
+            _apply_replacements(upstream_content, spec["upstream_to_resolved"])
+        )
         with mock.patch.dict(builder.KNOWN_CONFLICTS, {(fork, upstream): spec}):
             result = prepare(self.repo, fork, upstream)
         resolved = (self.repo / path).read_text(encoding="utf-8")
@@ -176,6 +180,23 @@ class ReconciliationCandidateTests(unittest.TestCase):
         with mock.patch.dict(builder.KNOWN_CONFLICTS, {(fork, upstream): spec}):
             with self.assertRaisesRegex(MergeConflict, "conflict content differs"):
                 prepare(self.repo, fork, upstream)
+
+    def test_production_resolution_matches_pinned_upstream_and_reviewed_output_blob(self):
+        pair = (
+            "b31743a7fb55613996c4f9156d572fd5314a83bc",
+            "4ac2156027eefe3e714210d94e5e5cae669f4f12",
+        )
+        spec = KNOWN_CONFLICTS[pair]
+        fixture = Path(__file__).parent / "fixtures" / "chat_providers_upstream_4ac2156.py"
+        upstream = fixture.read_text(encoding="utf-8")
+        self.assertEqual(_git_blob_sha(upstream), spec["stage_blobs"][3])
+
+        resolved = _apply_replacements(upstream, spec["upstream_to_resolved"])
+
+        self.assertEqual(_git_blob_sha(resolved), spec["resolved_blob_sha"])
+        self.assertIn("pending: dict[int, dict] = {}", resolved)
+        self.assertIn("Provider API keys require HTTPS outside loopback.", resolved)
+        self.assertIn('cfg.get("_reply_deadline", float("inf"))', resolved)
 
     def test_stale_or_malformed_live_source_evidence_fails_closed(self):
         other = "f" * 40
