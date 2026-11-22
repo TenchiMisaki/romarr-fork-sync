@@ -144,6 +144,16 @@ KNOWN_CONFLICTS = {
         ),
     },
 }
+# Upstream advanced one commit after the first pin. That commit is verified to
+# leave the conflicting file byte-identical, so admit this exact tip pair with
+# the same immutable conflict and resolved-output blob identities.
+KNOWN_CONFLICTS[(
+    "b31743a7fb55613996c4f9156d572fd5314a83bc",
+    "7d87a9eeca29b2825d8984774b90803b7ed48f72",
+)] = KNOWN_CONFLICTS[(
+    "b31743a7fb55613996c4f9156d572fd5314a83bc",
+    "4ac2156027eefe3e714210d94e5e5cae669f4f12",
+)]
 
 
 def _run(repo: Path, *args: str, allow_failure: bool = False) -> subprocess.CompletedProcess[str]:
