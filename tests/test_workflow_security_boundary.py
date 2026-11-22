@@ -41,7 +41,8 @@ class WorkflowIsolationTests(unittest.TestCase):
         data = WORKFLOW.read_text(encoding="utf-8")
         cache = data[data.index("\n  scheduled-acceptance-cache:\n"):data.index("\n  promotion-preflight:\n")]
         self.assertIn("github.event_name == 'schedule'", cache)
-        for job in ("scheduled-source-check", "policy", "candidate", "docker-smoke", "windows-native"):
+        self.assertIn("needs.scheduled-source-check.outputs.scan == 'true'", cache)
+        for job in ("policy", "candidate", "docker-smoke", "windows-native"):
             self.assertIn(f"needs.{job}.result == 'success'", cache)
         self.assertIn('test "$EXPECTED_FORK" = "$CANDIDATE_FORK"', cache)
         self.assertIn('test "$EXPECTED_UPSTREAM" = "$CANDIDATE_UPSTREAM"', cache)
