@@ -31,7 +31,7 @@ KNOWN_CONFLICTS = {
         "b31743a7fb55613996c4f9156d572fd5314a83bc",
         "465a820905a160d4cd286f1c4c27cfe96335a436",
     ): {
-        "id": "romarr-chat-providers-deadline-v1",
+        "id": "romarr-chat-providers-deadline-and-win-other-evidence-v1",
         "merge_base_sha": "465a820905a160d4cd286f1c4c27cfe96335a436",
         "upstream_anchor_sha": "4ac2156027eefe3e714210d94e5e5cae669f4f12",
         "path": "romarr/chat_providers.py",
@@ -143,6 +143,31 @@ KNOWN_CONFLICTS = {
             ("for event in _sse(response):",
              'for event in _sse(response, cfg.get("_reply_deadline", float("inf"))):'),
         ),
+        # Exact merged-tree pin for the fork's stricter Windows evidence gate.
+        # Keep it aligned with upstream's version-string admission under Other.
+        "candidate_adjustments": (
+            {
+                "path": "romarr/selection.py",
+                "input_blob_sha": "a4418cbe44d05662fe661339ec9073e20d4ac561",
+                "resolved_blob_sha": "87bd7c3ec380a2dac5f7f592478ff9a30391eb47",
+                "replacements": (
+                    (
+                        """    pc_category = (platform is not None and platform.slug == "win"
+                   and any(4000 <= int(category) <= 4999
+                           for category in release.categories))
+""",
+                        """    pc_category = (platform is not None and platform.slug == "win"
+                   and any(4000 <= int(category) <= 4999
+                           for category in release.categories))
+    pc_other_evidence = (platform is not None and platform.slug == "win"
+                         and is_other_release(release)
+                         and other_has_rom_evidence(release, platform))
+""",
+                    ),
+                    ("            or pc_category):", "            or pc_category or pc_other_evidence):"),
+                ),
+            },
+        ),
     },
 }
 
@@ -236,6 +261,24 @@ def _git_blob_sha(content: str) -> str:
     return hashlib.sha1(header + data).hexdigest()
 
 
+def _apply_candidate_adjustments(repo: Path, adjustments: tuple[dict, ...]) -> None:
+    """Apply exact, hash-pinned compatibility edits to a reviewed merge result."""
+    for adjustment in adjustments:
+        path = adjustment["path"]
+        target = repo / path
+        try:
+            content = target.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            raise MergeConflict("candidate adjustment source is unavailable; preserving both source refs") from None
+        if _git_blob_sha(content) != adjustment["input_blob_sha"]:
+            raise MergeConflict("candidate adjustment input changed; preserving both source refs")
+        resolved = _apply_replacements(content, adjustment["replacements"])
+        if _git_blob_sha(resolved) != adjustment["resolved_blob_sha"]:
+            raise MergeConflict("candidate adjustment output changed; preserving both source refs")
+        target.write_text(resolved, encoding="utf-8", newline="")
+        _run(repo, "add", "--", path)
+
+
 def _resolve_known_conflict(repo: Path, fork_sha: str, upstream_sha: str,
                             merge_base_sha: str) -> str:
     """Apply only a pinned resolution whose reviewed source ancestry still holds."""
@@ -270,6 +313,7 @@ def _resolve_known_conflict(repo: Path, fork_sha: str, upstream_sha: str,
     target = repo / expected_path
     target.write_text(resolved, encoding="utf-8", newline="")
     _run(repo, "add", "--", expected_path)
+    _apply_candidate_adjustments(repo, spec.get("candidate_adjustments", ()))
     if _run(repo, "ls-files", "-u").stdout.strip():
         raise MergeConflict("conflict index was not fully resolved; preserving both source refs")
     return spec["id"]
