@@ -40,6 +40,19 @@ class CandidateEntryPointTests(unittest.TestCase):
         self.assertNotIn("ghp_secret-token", message)
         self.assertNotIn("https://", message)
 
+    def test_file_creation_permission_error_is_not_a_lock_failure(self):
+        with mock.patch.object(
+            candidate.subprocess, "run",
+            return_value=SimpleNamespace(
+                stdout="", stderr="error: unable to create report.txt: Permission denied",
+                returncode=128,
+            ),
+        ):
+            with self.assertRaises(candidate.CandidateBlocked) as caught:
+                candidate.run("git", "checkout", "upstream/main")
+        self.assertIn("read-only workspace access was denied", str(caught.exception))
+        self.assertNotIn("lock", str(caught.exception).casefold())
+
     def test_git_failure_omits_unrecognized_stderr(self):
         sensitive_stderr = "fatal: opaque failure with token=super-secret-value"
         with mock.patch.object(
