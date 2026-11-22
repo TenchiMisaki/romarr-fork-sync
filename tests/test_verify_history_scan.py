@@ -87,7 +87,6 @@ class ApprovedSoundtrackHistoryTests(unittest.TestCase):
                 verify(inventory, records, code)
 
 
-
 class ApprovedPluginDashboardHistoryTests(unittest.TestCase):
     def fixture(self):
         from verify_history_scan import APPROVED_PLUGIN_DASHBOARD_BLOB
@@ -139,7 +138,6 @@ class ApprovedPluginDashboardHistoryTests(unittest.TestCase):
              "StartLine": 18, "EndLine": 18},
         ]
         self.assertEqual(verify(inventory, findings, 1), 2)
-
 
 
 if __name__ == "__main__":
