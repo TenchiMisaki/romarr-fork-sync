@@ -87,5 +87,60 @@ class ApprovedSoundtrackHistoryTests(unittest.TestCase):
                 verify(inventory, records, code)
 
 
+
+class ApprovedPluginDashboardHistoryTests(unittest.TestCase):
+    def fixture(self):
+        from verify_history_scan import APPROVED_PLUGIN_DASHBOARD_BLOB
+        path = "/source/" + APPROVED_PLUGIN_DASHBOARD_BLOB + ".txt"
+        inventory = {"blobs": [{"oid": APPROVED_PLUGIN_DASHBOARD_BLOB, "line": 200}]}
+        records = [
+            {"File": path, "RuleID": "github-pat", "StartLine": 200},
+            {"File": path, "RuleID": "generic-api-key",
+             "StartLine": 183, "EndLine": 183},
+        ]
+        return inventory, records
+
+    def test_exact_fixture_does_not_replace_canary(self):
+        inventory, records = self.fixture()
+        self.assertEqual(verify(inventory, records, 1), 1)
+        for bad in (records[1:], records[:-1], records + [records[-1]]):
+            with self.assertRaises(ValueError):
+                verify(inventory, bad, 1)
+
+    def test_wrong_blob_rule_line_or_extent_blocks(self):
+        inventory, records = self.fixture()
+        for key, value in (("File", PATH), ("RuleID", "github-pat"),
+                           ("StartLine", 184), ("StartLine", True),
+                           ("EndLine", 184), ("EndLine", None)):
+            with self.subTest(key=key, value=value):
+                bad = records[:-1] + [{**records[-1], key: value}]
+                with self.assertRaises(ValueError):
+                    verify(inventory, bad, 1)
+        wrong_inventory = {"blobs": [{"oid": "b" * 40, "line": 200}]}
+        with self.assertRaises(ValueError):
+            verify(wrong_inventory, records, 1)
+
+    def test_exact_soundtrack_and_dashboard_can_coexist(self):
+        from verify_history_scan import (
+            APPROVED_PLUGIN_DASHBOARD_BLOB, APPROVED_SOUNDTRACK_BLOB,
+        )
+        dashboard = "/source/" + APPROVED_PLUGIN_DASHBOARD_BLOB + ".txt"
+        soundtrack = "/source/" + APPROVED_SOUNDTRACK_BLOB + ".txt"
+        inventory = {"blobs": [
+            {"oid": APPROVED_PLUGIN_DASHBOARD_BLOB, "line": 200},
+            {"oid": APPROVED_SOUNDTRACK_BLOB, "line": 178},
+        ]}
+        findings = [
+            {"File": dashboard, "RuleID": "github-pat", "StartLine": 200},
+            {"File": soundtrack, "RuleID": "github-pat", "StartLine": 178},
+            {"File": dashboard, "RuleID": "generic-api-key",
+             "StartLine": 183, "EndLine": 183},
+            {"File": soundtrack, "RuleID": "generic-api-key",
+             "StartLine": 18, "EndLine": 18},
+        ]
+        self.assertEqual(verify(inventory, findings, 1), 2)
+
+
+
 if __name__ == "__main__":
     unittest.main()
