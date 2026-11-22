@@ -403,9 +403,9 @@ class ReconciliationCandidateTests(unittest.TestCase):
         self.assertEqual(
             adjustment["required_markers"],
             (
-                `pc_other_evidence = (platform is not None and platform.slug == "win"
+                """pc_other_evidence = (platform is not None and platform.slug == "win"
                          and is_other_release(release)
-                         and other_has_rom_evidence(release, platform))`,
+                         and other_has_rom_evidence(release, platform))""",
                 "or pc_category or pc_other_evidence):",
             ),
         )
