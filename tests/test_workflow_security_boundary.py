@@ -51,6 +51,13 @@ class WorkflowIsolationTests(unittest.TestCase):
         self.assertIn("contents: read", data)
         self.assertNotIn("contents: write", data)
 
+    def test_controller_prs_do_not_rebuild_unrelated_application_candidate(self):
+        candidate, _, _, _ = jobs()
+        self.assertIn("github.event_name == 'workflow_dispatch'", candidate)
+        self.assertIn("github.event_name == 'schedule'", candidate)
+        self.assertIn("needs.scheduled-source-check.outputs.scan == 'true'", candidate)
+        self.assertNotIn("github.event_name == 'pull_request'", candidate)
+
     def test_candidate_workflow_has_no_publication_operation(self):
         data = WORKFLOW.read_text(encoding="utf-8").lower()
         self.assertNotIn("git push", data)
