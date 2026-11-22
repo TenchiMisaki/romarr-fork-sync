@@ -760,7 +760,21 @@ jobs:
     if: ${{ always() && github.event_name == 'schedule' && needs.scheduled-source-check.outputs.scan == 'true' && needs.policy.result == 'success' && needs.candidate.result == 'success' && needs.docker-smoke.result == 'success' && needs.windows-native.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions: {}
     steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: romarr-v2-verified-source
+          path: ${{ runner.temp }}/romarr-v2-artifact
+      - name: Verify exact Git object transfer before recording the marker
+        run: >-
+          python3 "$RUNNER_TEMP/romarr-v2-artifact/romarr-v2-trusted/verified_git_bundle.py" verify
+          --receipt "$RUNNER_TEMP/romarr-v2-artifact/romarr-v2-receipt.json"
+          --bundle "$RUNNER_TEMP/romarr-v2-artifact/romarr-v2-candidate.bundle"
+          --expected-candidate "${{ needs.candidate.outputs.candidate_sha }}"
+          --expected-tree "${{ needs.candidate.outputs.candidate_tree_sha }}"
+          --expected-fork "${{ needs.candidate.outputs.fork_sha }}"
+          --expected-upstream "${{ needs.candidate.outputs.upstream_sha }}"
       - name: Verify tested candidate matches the freshly compared public refs
         env:
           EXPECTED_FORK: ${{ needs.scheduled-source-check.outputs.fork_sha }}
