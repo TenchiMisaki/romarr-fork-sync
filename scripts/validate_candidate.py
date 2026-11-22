@@ -234,6 +234,7 @@ def main():
         raise CandidateBlocked("Git ancestry has no common base")
     require_supported_staging_disposition(disposition)
     candidate = fork
+    resolution_id = "not-required"
     if disposition == "merge-candidate":
         # All repository content is untrusted. No credential enters this job.
         try:
@@ -244,10 +245,12 @@ def main():
             raise CandidateBlocked(str(exc)) from None
         candidate = prepared["candidate_sha"]
         base = prepared["merge_base_sha"]
+        resolution_id = prepared["resolution_id"]
     info = {
         "disposition": disposition, "upstream_sha": upstream, "fork_sha": fork,
         "merge_base_sha": base, "candidate_sha": candidate,
         "candidate_tree_sha": ref(workspace, "HEAD^{tree}"),
+        "resolution_id": resolution_id,
         "remote_write": False, "promotion_authorized": False,
         "upstream_git_rest_disagreement": False,
         "privacy_review": "NOT TESTED", "scanner": "NOT TESTED",
