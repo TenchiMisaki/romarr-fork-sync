@@ -10,7 +10,7 @@ def jobs():
     start = data.index("\n  candidate:\n")
     candidate = data[start:data.index("\n  docker-smoke:\n", start)]
     docker = data[data.index("\n  docker-smoke:\n"):data.index("\n  windows-native:\n")]
-    windows = data[data.index("\n  windows-native:\n"):data.index("\n  promotion-preflight:\n")]
+    windows = data[data.index("\n  windows-native:\n"):data.index("\n  scheduled-acceptance-cache:\n")]
     preflight = data[data.index("\n  promotion-preflight:\n"):]
     return candidate, docker, windows, preflight
 
@@ -25,11 +25,49 @@ class WorkflowIsolationTests(unittest.TestCase):
         self.assertIn('comparison_path = f"/repos/BlizzHacker/romarr/compare/{upstream}...TenchiMisaki:{fork}"', scheduled)
         self.assertIn("comparison = read(comparison_path)", scheduled)
         self.assertNotIn("compare/main...TenchiMisaki:main", scheduled)
-        self.assertIn('scan = "true" if relation == "diverged" else "false"', scheduled)
+        self.assertIn("scripts/scheduled_acceptance_cache.py", scheduled)
+        self.assertIn('os.environ["GITHUB_SHA"]', scheduled)
+        self.assertIn("actions/cache/restore@v6", scheduled)
+        self.assertIn("lookup-only: true", scheduled)
+        self.assertIn("steps.cache.outputs.cache-hit", scheduled)
+        self.assertIn("steps.check.outputs.relation == 'diverged'", scheduled)
+        self.assertIn("scripts/scheduled_acceptance_cache.py decide", scheduled)
         self.assertIn("needs.scheduled-source-check.outputs.scan == 'true'", data)
         self.assertIn("contents: read", data)
         self.assertNotIn("contents: write", data)
         self.assertNotIn("ROMARR_FORK_TOKEN", data)
+
+    def test_success_marker_requires_all_scheduled_acceptance_jobs(self):
+        data = WORKFLOW.read_text(encoding="utf-8")
+        cache = data[data.index("\n  scheduled-acceptance-cache:\n"):data.index("\n  promotion-preflight:\n")]
+        self.assertIn("github.event_name == 'schedule'", cache)
+        self.assertIn("needs.scheduled-source-check.outputs.scan == 'true'", cache)
+        for job in ("policy", "candidate", "docker-smoke", "windows-native"):
+            self.assertIn(f"needs.{job}.result == 'success'", cache)
+        self.assertIn('test "$EXPECTED_FORK" = "$CANDIDATE_FORK"', cache)
+        self.assertIn('test "$EXPECTED_UPSTREAM" = "$CANDIDATE_UPSTREAM"', cache)
+        self.assertIn("actions/download-artifact@v4", cache)
+        verify = cache.index('verified_git_bundle.py" verify')
+        marker = cache.index('mkdir -p "$RUNNER_TEMP/romarr-scheduled-acceptance-marker"')
+        self.assertLess(verify, marker)
+        for identity in ("--expected-candidate", "--expected-tree", "--expected-fork", "--expected-upstream"):
+            self.assertIn(identity, cache)
+        self.assertIn("actions/cache/save@v6", cache)
+        self.assertIn("permissions: {}", cache)
+        self.assertIn("cache-mode: none", data.split("\n  windows-native:\n", 1)[1].split("\n  scheduled-acceptance-cache:\n", 1)[0])
+        self.assertIn("cache-mode: read", data.split("\n  scheduled-source-check:\n", 1)[1].split("\n  policy:\n", 1)[0])
+        self.assertIn("cache-mode: write-only", cache)
+        self.assertIn("\ncache-mode: none\n", data)
+        self.assertIn("needs.scheduled-source-check.outputs.cache_key", cache)
+        self.assertIn("contents: read", data)
+        self.assertNotIn("contents: write", data)
+
+    def test_controller_prs_do_not_rebuild_unrelated_application_candidate(self):
+        candidate, _, _, _ = jobs()
+        self.assertIn("github.event_name == 'workflow_dispatch'", candidate)
+        self.assertIn("github.event_name == 'schedule'", candidate)
+        self.assertIn("needs.scheduled-source-check.outputs.scan == 'true'", candidate)
+        self.assertNotIn("github.event_name == 'pull_request'", candidate)
 
     def test_candidate_workflow_has_no_publication_operation(self):
         data = WORKFLOW.read_text(encoding="utf-8").lower()

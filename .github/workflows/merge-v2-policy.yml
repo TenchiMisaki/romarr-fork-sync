@@ -1,4 +1,4 @@
-name: ROMarr fork sync v2 policy and review-ready full acceptance
+name: ROMarr fork sync v2 policy and scheduled candidate acceptance
 
 on:
   pull_request:
@@ -51,6 +51,8 @@ on:
       - scripts/branch_rules_readback.py
       - tests/test_branch_rules_readback.py
       - tests/test_workflow_security_boundary.py
+      - scripts/scheduled_acceptance_cache.py
+      - tests/test_scheduled_acceptance_cache.py
       - tests/test_scanner_security.py
       - tests/test_history_blob_export.py
       - tests/test_history_path_aliases.py
@@ -63,6 +65,9 @@ on:
 permissions:
   contents: read
 
+# Cache access is granted only to the exact read and write jobs below.
+cache-mode: none
+
 concurrency:
   # Draft PR updates cannot cancel an independent review-ready full acceptance.
   # A newer review-ready commit still cancels obsolete acceptance for its PR.
@@ -71,14 +76,22 @@ concurrency:
 
 jobs:
   scheduled-source-check:
+    cache-mode: read
     # A scheduled check only starts the existing pinned scanner when upstream
     # has commits that the public fork has not yet incorporated.
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      scan: ${{ steps.check.outputs.scan }}
+      scan: ${{ steps.adjudicate.outputs.scan }}
+      cache_hit: ${{ steps.adjudicate.outputs.cache_hit }}
       relation: ${{ steps.check.outputs.relation }}
+      fork_sha: ${{ steps.check.outputs.fork_sha }}
+      upstream_sha: ${{ steps.check.outputs.upstream_sha }}
+      cache_key: ${{ steps.check.outputs.cache_key }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Compare current public source heads (read-only)
         id: check
         shell: bash
@@ -150,10 +163,35 @@ jobs:
           print("Fork SHA:", fork)
           scan = "true" if relation == "diverged" else "false"
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
-              out.write("scan=" + scan + "\n")
               out.write("relation=" + relation + "\n")
-          print("Reconciliation candidate:", "REQUIRED" if scan == "true" else "NOT REQUIRED")
+              out.write("fork_sha=" + fork + "\n")
+              out.write("upstream_sha=" + upstream + "\n")
+          if relation == "diverged":
+              import subprocess
+              key = subprocess.check_output([
+                  "python3", "scripts/scheduled_acceptance_cache.py", "key",
+                  "--controller-sha", os.environ["GITHUB_SHA"],
+                  "--fork-sha", fork,
+                  "--upstream-sha", upstream,
+              ], text=True).strip()
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+                  out.write("cache_key=" + key + "\n")
           PY
+      - name: Restore exact successful scheduled validation marker
+        id: cache
+        if: ${{ github.event_name == 'schedule' && steps.check.outputs.relation == 'diverged' }}
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/romarr-scheduled-acceptance-marker
+          key: ${{ steps.check.outputs.cache_key }}
+          lookup-only: true
+      - name: Decide whether a full acceptance pass is required
+        id: adjudicate
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELATION: ${{ steps.check.outputs.relation }}
+          CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
+        run: python3 scripts/scheduled_acceptance_cache.py decide --event "$EVENT_NAME" --relation "$RELATION" --cache-hit "$CACHE_HIT" >> "$GITHUB_OUTPUT"
 
   policy:
     needs: [scheduled-source-check]
@@ -196,11 +234,11 @@ jobs:
           fi
 
   candidate:
-    # Draft updates run fast controller policy tests only. A review-ready PR
-    # runs the complete candidate, Docker, Windows and transfer acceptance.
-    # An older-head full pass never validates a newer draft head.
+    # Controller PRs run the complete controller policy suite in the policy job.
+    # Application-candidate acceptance runs on verified scheduled divergence or
+    # explicit dispatch; controller-only changes do not rebuild unrelated source.
     needs: [scheduled-source-check]
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && needs.scheduled-source-check.outputs.scan == 'true') || (github.event_name == 'pull_request' && github.event.pull_request.draft == false) }}
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && needs.scheduled-source-check.outputs.scan == 'true') }}
     outputs:
       candidate_sha: ${{ steps.pin.outputs.candidate_sha }}
       candidate_tree_sha: ${{ steps.pin.outputs.candidate_tree_sha }}
@@ -637,6 +675,7 @@ jobs:
   windows-native:
     needs: [policy, candidate]
     runs-on: windows-latest
+    cache-mode: none
     timeout-minutes: 55
     permissions: {}
     steps:
@@ -713,6 +752,48 @@ jobs:
             $env:PATH = $previousPath
             if ($process -and -not $process.HasExited) { $process.Kill($true) }
           }
+
+  scheduled-acceptance-cache:
+    name: Record exact successful scheduled validation
+    cache-mode: write-only
+    needs: [scheduled-source-check, policy, candidate, docker-smoke, windows-native]
+    if: ${{ always() && github.event_name == 'schedule' && needs.scheduled-source-check.outputs.scan == 'true' && needs.policy.result == 'success' && needs.candidate.result == 'success' && needs.docker-smoke.result == 'success' && needs.windows-native.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: romarr-v2-verified-source
+          path: ${{ runner.temp }}/romarr-v2-artifact
+      - name: Verify exact Git object transfer before recording the marker
+        run: >-
+          python3 "$RUNNER_TEMP/romarr-v2-artifact/romarr-v2-trusted/verified_git_bundle.py" verify
+          --receipt "$RUNNER_TEMP/romarr-v2-artifact/romarr-v2-receipt.json"
+          --bundle "$RUNNER_TEMP/romarr-v2-artifact/romarr-v2-candidate.bundle"
+          --expected-candidate "${{ needs.candidate.outputs.candidate_sha }}"
+          --expected-tree "${{ needs.candidate.outputs.candidate_tree_sha }}"
+          --expected-fork "${{ needs.candidate.outputs.fork_sha }}"
+          --expected-upstream "${{ needs.candidate.outputs.upstream_sha }}"
+      - name: Verify tested candidate matches the freshly compared public refs
+        env:
+          EXPECTED_FORK: ${{ needs.scheduled-source-check.outputs.fork_sha }}
+          EXPECTED_UPSTREAM: ${{ needs.scheduled-source-check.outputs.upstream_sha }}
+          CANDIDATE_FORK: ${{ needs.candidate.outputs.fork_sha }}
+          CANDIDATE_UPSTREAM: ${{ needs.candidate.outputs.upstream_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = 'TenchiMisaki/romarr-fork-sync'
+          test "$EXPECTED_FORK" = "$CANDIDATE_FORK"
+          test "$EXPECTED_UPSTREAM" = "$CANDIDATE_UPSTREAM"
+          mkdir -p "$RUNNER_TEMP/romarr-scheduled-acceptance-marker"
+          printf 'validated\n' > "$RUNNER_TEMP/romarr-scheduled-acceptance-marker/success.txt"
+      - name: Save successful scheduled validation marker
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/romarr-scheduled-acceptance-marker
+          key: ${{ needs.scheduled-source-check.outputs.cache_key }}
 
   promotion-preflight:
     name: Verify exact Git object transfer (read-only)
