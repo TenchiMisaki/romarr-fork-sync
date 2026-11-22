@@ -306,7 +306,91 @@ class ReconciliationCandidateTests(unittest.TestCase):
             _apply_candidate_adjustments(self.repo, (adjustment,))
         self.assertEqual(target.read_bytes(), b"current source\r\n")
 
-    def test_production_resolution_matches_pinned_upstream_and_reviewed_output_blob(self):
+    def test_anchor_repair_preserves_unrelated_upstream_changes(self):
+        from scripts.reconciliation_candidate import _apply_candidate_adjustments
+        target = self.repo / "selection.py"
+        target.write_text(
+            "upstream helper added\nold behavior seam\nnew upstream logic retained\n",
+            encoding="utf-8",
+        )
+        git(self.repo, "add", "--", "selection.py")
+        adjustment = {
+            "path": "selection.py",
+            "replacements": (("old behavior seam\n", "new behavior seam\n"),),
+            "required_markers": ("new behavior seam\n",),
+        }
+        self.assertTrue(_apply_candidate_adjustments(self.repo, (adjustment,)))
+        resolved = target.read_text(encoding="utf-8")
+        self.assertIn("upstream helper added\n", resolved)
+        self.assertIn("new upstream logic retained\n", resolved)
+        self.assertIn("new behavior seam\n", resolved)
+        entry = git(self.repo, "ls-files", "--stage", "--", "selection.py").stdout
+        self.assertIn(_git_blob_sha(resolved), entry)
+
+    def test_anchor_repair_is_a_noop_when_upstream_already_satisfies_contract(self):
+        from scripts.reconciliation_candidate import _apply_candidate_adjustments
+        target = self.repo / "selection.py"
+        content = "upstream already enforces the custom behavior\n"
+        target.write_text(content, encoding="utf-8")
+        git(self.repo, "add", "--", "selection.py")
+        before = git(self.repo, "write-tree").stdout.strip()
+        adjustment = {
+            "path": "selection.py",
+            "replacements": (("old behavior seam\n", "new behavior seam\n"),),
+            "required_markers": ("upstream already enforces the custom behavior",),
+        }
+        self.assertFalse(_apply_candidate_adjustments(self.repo, (adjustment,)))
+        self.assertEqual(target.read_text(encoding="utf-8"), content)
+        self.assertEqual(git(self.repo, "write-tree").stdout.strip(), before)
+
+    def test_anchor_repair_blocks_unrecognized_behavior_change(self):
+        from scripts.reconciliation_candidate import _apply_candidate_adjustments
+        target = self.repo / "selection.py"
+        content = "upstream changed the behavior seam\n"
+        target.write_text(content, encoding="utf-8")
+        git(self.repo, "add", "--", "selection.py")
+        adjustment = {
+            "path": "selection.py",
+            "replacements": (("old behavior seam\n", "new behavior seam\n"),),
+            "required_markers": ("new behavior seam\n",),
+        }
+        with self.assertRaisesRegex(MergeConflict, "anchor changed"):
+            _apply_candidate_adjustments(self.repo, (adjustment,))
+        self.assertEqual(target.read_text(encoding="utf-8"), content)
+
+    def test_clean_merge_applies_reviewed_repair_without_unrelated_conflict(self):
+        from scripts import reconciliation_candidate as builder
+        self.base = commit(
+            self.repo, "selection.py", "def select():\n    return 'old'\n", "selection base"
+        )
+        fork = commit(self.repo, "fork.txt", "fork customization\n", "fork")
+        git(self.repo, "branch", "fixture/fork", fork)
+        git(self.repo, "checkout", "--quiet", "-b", "fixture/upstream", self.base)
+        upstream = commit(self.repo, "upstream.txt", "upstream feature\n", "upstream")
+        git(self.repo, "checkout", "--quiet", "main")
+        adjustment = {
+            "path": "selection.py",
+            "replacements": (("return 'old'\n", "return 'custom'\n"),),
+            "required_markers": ("return 'custom'\n",),
+        }
+        spec = {
+            "merge_base_sha": self.base,
+            "upstream_anchor_sha": self.base,
+            "candidate_adjustments": (adjustment,),
+        }
+        with mock.patch.dict(builder.KNOWN_CONFLICTS, {(fork, self.base): spec}):
+            result = prepare(self.repo, fork, upstream)
+        self.assertEqual(result["disposition"], "merge-candidate")
+        self.assertIn("return 'custom'", (self.repo / "selection.py").read_text(encoding="utf-8"))
+        self.assertTrue((self.repo / "fork.txt").exists())
+        self.assertTrue((self.repo / "upstream.txt").exists())
+        self.assertEqual(
+            git(self.repo, "rev-list", "--parents", "-n", "1", result["candidate_sha"])
+            .stdout.strip().split(),
+            [result["candidate_sha"], fork, upstream],
+        )
+
+    def test_production_repair_uses_behavior_contract_instead_of_whole_file_hashes(self):
         spec = KNOWN_CONFLICTS[(
             "b31743a7fb55613996c4f9156d572fd5314a83bc",
             "465a820905a160d4cd286f1c4c27cfe96335a436",
@@ -315,12 +399,13 @@ class ReconciliationCandidateTests(unittest.TestCase):
                          "4ac2156027eefe3e714210d94e5e5cae669f4f12")
         adjustment, = spec["candidate_adjustments"]
         self.assertEqual(adjustment["path"], "romarr/selection.py")
-        self.assertEqual(adjustment["input_blob_sha"],
-                         "a4418cbe44d05662fe661339ec9073e20d4ac561")
-        self.assertEqual(adjustment["resolved_blob_sha"],
-                         "87bd7c3ec380a2dac5f7f592478ff9a30391eb47")
+        self.assertNotIn("input_blob_sha", adjustment)
+        self.assertNotIn("resolved_blob_sha", adjustment)
         self.assertIn("other_has_rom_evidence(release, platform)",
-                      adjustment["replacements"][0][1])
+                      adjustment["required_markers"])
+        self.assertIn("or pc_category or pc_other_evidence",
+                      adjustment["required_markers"])
+        self.assertIn("or pc_category):", adjustment["forbidden_markers"])
         fixture = Path(__file__).parent / "fixtures" / "chat_providers_upstream_4ac2156.py"
         upstream = fixture.read_text(encoding="utf-8")
         self.assertEqual(_git_blob_sha(upstream), spec["stage_blobs"][3])
