@@ -333,8 +333,9 @@ def _apply_candidate_adjustments(repo: Path, adjustments: tuple[dict, ...]) -> b
             raise
         if not _adjustment_contract_satisfied(resolved, adjustment):
             raise MergeConflict("candidate adjustment postconditions failed; preserving both source refs")
+        resolved_blob = _git_blob_sha(resolved)
         expected_output_blob = adjustment.get("resolved_blob_sha")
-        if expected_output_blob is not None and _git_blob_sha(resolved) != expected_output_blob:
+        if expected_output_blob is not None and resolved_blob != expected_output_blob:
             raise MergeConflict("candidate adjustment output changed; preserving both source refs")
         target.write_bytes(resolved.encode("utf-8"))
         _run(repo, "add", "--", path)
@@ -348,7 +349,7 @@ def _apply_candidate_adjustments(repo: Path, adjustments: tuple[dict, ...]) -> b
         except ValueError:
             raise MergeConflict("candidate adjustment index entry is invalid; preserving both source refs") from None
         if (staged_path != path or mode not in {"100644", "100755"} or stage != "0"
-                or blob != adjustment["resolved_blob_sha"]):
+                or blob != resolved_blob):
             raise MergeConflict("candidate adjustment staged object differs from its pin; preserving both source refs")
     return changed
 
