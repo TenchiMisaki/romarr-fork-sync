@@ -29,7 +29,7 @@ def git(repo, *args, check=True):
 def commit(repo, path, content, message):
     target = repo / path
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(content, encoding="utf-8")
+    target.write_bytes(content.encode("utf-8"))
     git(repo, "add", "--", path)
     git(repo, "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
         "commit", "--quiet", "-m", message)
@@ -309,9 +309,8 @@ class ReconciliationCandidateTests(unittest.TestCase):
     def test_anchor_repair_preserves_unrelated_upstream_changes(self):
         from scripts.reconciliation_candidate import _apply_candidate_adjustments
         target = self.repo / "selection.py"
-        target.write_text(
-            "upstream helper added\nold behavior seam\nnew upstream logic retained\n",
-            encoding="utf-8",
+        target.write_bytes(
+            b"upstream helper added\nold behavior seam\nnew upstream logic retained\n"
         )
         git(self.repo, "add", "--", "selection.py")
         adjustment = {
@@ -331,7 +330,7 @@ class ReconciliationCandidateTests(unittest.TestCase):
         from scripts.reconciliation_candidate import _apply_candidate_adjustments
         target = self.repo / "selection.py"
         content = "upstream already enforces the custom behavior\n"
-        target.write_text(content, encoding="utf-8")
+        target.write_bytes(content.encode("utf-8"))
         git(self.repo, "add", "--", "selection.py")
         before = git(self.repo, "write-tree").stdout.strip()
         adjustment = {
@@ -347,7 +346,7 @@ class ReconciliationCandidateTests(unittest.TestCase):
         from scripts.reconciliation_candidate import _apply_candidate_adjustments
         target = self.repo / "selection.py"
         content = "upstream changed the behavior seam\n"
-        target.write_text(content, encoding="utf-8")
+        target.write_bytes(content.encode("utf-8"))
         git(self.repo, "add", "--", "selection.py")
         adjustment = {
             "path": "selection.py",
