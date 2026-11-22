@@ -10,7 +10,7 @@ def jobs():
     start = data.index("\n  candidate:\n")
     candidate = data[start:data.index("\n  docker-smoke:\n", start)]
     docker = data[data.index("\n  docker-smoke:\n"):data.index("\n  windows-native:\n")]
-    windows = data[data.index("\n  windows-native:\n"):data.index("\n  promotion-preflight:\n")]
+    windows = data[data.index("\n  windows-native:\n"):data.index("\n  scheduled-acceptance-cache:\n")]
     preflight = data[data.index("\n  promotion-preflight:\n"):]
     return candidate, docker, windows, preflight
 
