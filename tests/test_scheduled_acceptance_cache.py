@@ -33,6 +33,7 @@ class ScheduledAcceptanceCacheTests(unittest.TestCase):
     def test_non_schedule_events_never_consume_scheduled_cache(self):
         self.assertEqual(decision("pull_request", "diverged", "true"), (False, False))
         self.assertEqual(decision("workflow_dispatch", "diverged", "true"), (False, False))
+        self.assertEqual(decision("pull_request", "", ""), (False, False))
 
     def test_unknown_state_fails_closed(self):
         with self.assertRaises(ValueError):
