@@ -154,10 +154,10 @@ KNOWN_CONFLICTS = {
                 # required postconditions and candidate acceptance tests remain
                 # authoritative.
                 "required_markers": (
-                    "pc_other_evidence = (platform is not None and platform.slug == \"win\"",
-                    "and is_other_release(release)",
-                    "other_has_rom_evidence(release, platform)",
-                    "or pc_category or pc_other_evidence",
+                    `pc_other_evidence = (platform is not None and platform.slug == "win"
+                         and is_other_release(release)
+                         and other_has_rom_evidence(release, platform))`,
+                    "or pc_category or pc_other_evidence):",
                 ),
                 "forbidden_markers": ("or pc_category):",),
                 "replacements": (
