@@ -85,6 +85,9 @@ jobs:
       upstream_sha: ${{ steps.check.outputs.upstream_sha }}
       cache_key: ${{ steps.check.outputs.cache_key }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Compare current public source heads (read-only)
         id: check
         shell: bash
