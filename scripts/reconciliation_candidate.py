@@ -23,16 +23,17 @@ class MergeConflict(ReconciliationBlocked):
     """The exact source commits cannot be merged cleanly."""
 
 
-# A reviewed, one-time resolution for the current ROMarr overlap. The exact
-# source pair and every index-stage blob must match; later source updates use
-# the ordinary merge path and stop on any new or changed conflict.
+# A reviewed resolution for one fork customization overlapping upstream. It
+# remains applicable only to this fork/base and a descendant of the reviewed
+# upstream anchor whose conflicting file still has the exact pinned blobs.
 KNOWN_CONFLICTS = {
     (
         "b31743a7fb55613996c4f9156d572fd5314a83bc",
-        "4ac2156027eefe3e714210d94e5e5cae669f4f12",
+        "465a820905a160d4cd286f1c4c27cfe96335a436",
     ): {
         "id": "romarr-chat-providers-deadline-v1",
         "merge_base_sha": "465a820905a160d4cd286f1c4c27cfe96335a436",
+        "upstream_anchor_sha": "4ac2156027eefe3e714210d94e5e5cae669f4f12",
         "path": "romarr/chat_providers.py",
         "stage_blobs": {
             1: "69e697647cc893b8fd58618952e9ef7d04414d98",
@@ -144,16 +145,6 @@ KNOWN_CONFLICTS = {
         ),
     },
 }
-# Upstream advanced one commit after the first pin. That commit is verified to
-# leave the conflicting file byte-identical, so admit this exact tip pair with
-# the same immutable conflict and resolved-output blob identities.
-KNOWN_CONFLICTS[(
-    "b31743a7fb55613996c4f9156d572fd5314a83bc",
-    "7d87a9eeca29b2825d8984774b90803b7ed48f72",
-)] = KNOWN_CONFLICTS[(
-    "b31743a7fb55613996c4f9156d572fd5314a83bc",
-    "4ac2156027eefe3e714210d94e5e5cae669f4f12",
-)]
 
 
 def _run(repo: Path, *args: str, allow_failure: bool = False) -> subprocess.CompletedProcess[str]:
@@ -247,12 +238,14 @@ def _git_blob_sha(content: str) -> str:
 
 def _resolve_known_conflict(repo: Path, fork_sha: str, upstream_sha: str,
                             merge_base_sha: str) -> str:
-    """Apply only the exact reviewed current-source resolution, otherwise stop."""
-    spec = KNOWN_CONFLICTS.get((fork_sha, upstream_sha))
+    """Apply only a pinned resolution whose reviewed source ancestry still holds."""
+    spec = KNOWN_CONFLICTS.get((fork_sha, merge_base_sha))
     if spec is None:
-        raise MergeConflict("unreviewed merge conflict; preserving both source refs")
+        raise MergeConflict("unreviewed fork/base conflict; preserving both source refs")
     if merge_base_sha != spec["merge_base_sha"]:
         raise MergeConflict("known conflict merge base changed; preserving both source refs")
+    if not _ancestor(repo, spec["upstream_anchor_sha"], upstream_sha):
+        raise MergeConflict("upstream tip is not a reviewed descendant; preserving both source refs")
 
     entries = _run(repo, "ls-files", "-u").stdout.splitlines()
     stages: dict[str, dict[int, tuple[str, str]]] = {}
