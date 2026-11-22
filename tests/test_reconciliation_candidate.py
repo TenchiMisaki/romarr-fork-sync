@@ -109,7 +109,7 @@ class ReconciliationCandidateTests(unittest.TestCase):
 
     def test_conflict_stops_and_does_not_move_source_refs(self):
         fork, upstream = self.divergent_pair("fork version\n", "upstream version\n")
-        with self.assertRaisesRegex(MergeConflict, "unreviewed merge conflict"):
+        with self.assertRaisesRegex(MergeConflict, "unreviewed fork/base conflict"):
             prepare(self.repo, fork, upstream)
         self.assertEqual(git(self.repo, "rev-parse", "refs/heads/fork/main").stdout.strip(), fork)
         self.assertEqual(git(self.repo, "rev-parse", "refs/heads/upstream/main").stdout.strip(), upstream)
@@ -136,7 +136,9 @@ class ReconciliationCandidateTests(unittest.TestCase):
         upstream_content = base_content.replace(
             "# base implementation", "# upstream indexed-fragment implementation"
         )
-        upstream = commit(self.repo, path, upstream_content, "upstream fragment support")
+        upstream_anchor = commit(self.repo, path, upstream_content, "upstream fragment support")
+        upstream = commit(self.repo, "future.txt", "ordinary upstream advancement\n",
+                          "unrelated upstream update")
         stages = {
             1: git(self.repo, "rev-parse", f"{self.base}:{path}").stdout.strip(),
             2: git(self.repo, "rev-parse", f"{fork}:{path}").stdout.strip(),
@@ -145,6 +147,8 @@ class ReconciliationCandidateTests(unittest.TestCase):
         spec = {
             "id": "fixture-deadline-resolution-v1",
             "merge_base_sha": self.base,
+            "upstream_anchor_sha": upstream_anchor,
+            "fork_sha": fork,
             "path": path,
             "stage_blobs": stages,
             "upstream_to_resolved": (
@@ -159,7 +163,7 @@ class ReconciliationCandidateTests(unittest.TestCase):
         spec["resolved_blob_sha"] = _git_blob_sha(
             _apply_replacements(upstream_content, spec["upstream_to_resolved"])
         )
-        with mock.patch.dict(builder.KNOWN_CONFLICTS, {(fork, upstream): spec}):
+        with mock.patch.dict(builder.KNOWN_CONFLICTS, {(fork, self.base): spec}):
             result = prepare(self.repo, fork, upstream)
         resolved = (self.repo / path).read_text(encoding="utf-8")
         self.assertEqual(result["resolution_id"], spec["id"])
@@ -169,6 +173,8 @@ class ReconciliationCandidateTests(unittest.TestCase):
         self.assertEqual(git(self.repo, "rev-list", "--parents", "-n", "1",
                              result["candidate_sha"]).stdout.strip().split(),
                          [result["candidate_sha"], fork, upstream])
+        self.assertEqual((self.repo / "future.txt").read_text(encoding="utf-8"),
+                         "ordinary upstream advancement\n")
 
     def test_reviewed_conflict_resolution_rejects_changed_stage_blobs(self):
         from scripts import reconciliation_candidate as builder
@@ -176,25 +182,23 @@ class ReconciliationCandidateTests(unittest.TestCase):
         spec = {
             "id": "fixture-resolution-v1",
             "merge_base_sha": self.base,
+            "upstream_anchor_sha": upstream,
+            "fork_sha": fork,
             "path": "shared.txt",
             "stage_blobs": {1: "0" * 40, 2: "1" * 40, 3: "2" * 40},
             "upstream_to_resolved": (),
         }
-        with mock.patch.dict(builder.KNOWN_CONFLICTS, {(fork, upstream): spec}):
+        with mock.patch.dict(builder.KNOWN_CONFLICTS, {(fork, self.base): spec}):
             with self.assertRaisesRegex(MergeConflict, "conflict content differs"):
                 prepare(self.repo, fork, upstream)
 
     def test_production_resolution_matches_pinned_upstream_and_reviewed_output_blob(self):
-        previous_pair = (
+        spec = KNOWN_CONFLICTS[(
             "b31743a7fb55613996c4f9156d572fd5314a83bc",
-            "4ac2156027eefe3e714210d94e5e5cae669f4f12",
-        )
-        current_pair = (
-            "b31743a7fb55613996c4f9156d572fd5314a83bc",
-            "7d87a9eeca29b2825d8984774b90803b7ed48f72",
-        )
-        spec = KNOWN_CONFLICTS[current_pair]
-        self.assertIs(spec, KNOWN_CONFLICTS[previous_pair])
+            "465a820905a160d4cd286f1c4c27cfe96335a436",
+        )]
+        self.assertEqual(spec["upstream_anchor_sha"],
+                         "4ac2156027eefe3e714210d94e5e5cae669f4f12")
         fixture = Path(__file__).parent / "fixtures" / "chat_providers_upstream_4ac2156.py"
         upstream = fixture.read_text(encoding="utf-8")
         self.assertEqual(_git_blob_sha(upstream), spec["stage_blobs"][3])
@@ -207,12 +211,12 @@ class ReconciliationCandidateTests(unittest.TestCase):
         self.assertIn('cfg.get("_reply_deadline", float("inf"))', resolved)
 
     def test_production_stream_parser_accepts_cr_lf_and_split_crlf_sse(self):
-        pair = (
+        key = (
             "b31743a7fb55613996c4f9156d572fd5314a83bc",
-            "4ac2156027eefe3e714210d94e5e5cae669f4f12",
+            "465a820905a160d4cd286f1c4c27cfe96335a436",
         )
         fixture = Path(__file__).parent / "fixtures" / "chat_providers_upstream_4ac2156.py"
-        spec = KNOWN_CONFLICTS[pair]
+        spec = KNOWN_CONFLICTS[key]
         resolved = _apply_replacements(fixture.read_text(encoding="utf-8"),
                                        spec["upstream_to_resolved"])
         module_path = Path(self.temp.name) / "resolved_chat_providers.py"
