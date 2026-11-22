@@ -105,10 +105,77 @@ class ReconciliationCandidateTests(unittest.TestCase):
 
     def test_conflict_stops_and_does_not_move_source_refs(self):
         fork, upstream = self.divergent_pair("fork version\n", "upstream version\n")
-        with self.assertRaisesRegex(MergeConflict, "shared.txt"):
+        with self.assertRaisesRegex(MergeConflict, "unreviewed merge conflict"):
             prepare(self.repo, fork, upstream)
         self.assertEqual(git(self.repo, "rev-parse", "refs/heads/fork/main").stdout.strip(), fork)
         self.assertEqual(git(self.repo, "rev-parse", "refs/heads/upstream/main").stdout.strip(), upstream)
+
+    def test_exact_reviewed_conflict_uses_upstream_content_and_retains_fork_deadline(self):
+        from scripts import reconciliation_candidate as builder
+        path = "romarr/chat_providers.py"
+        base_content = (
+            "def ollama():\n"
+            "    for line in _lines(response):\n"
+            "        # base implementation\n"
+            "def openai():\n"
+            "    for chunk in _sse(response):\n"
+            "        pass\n"
+            "def anthropic():\n"
+            "    for event in _sse(response):\n"
+            "        pass\n"
+        )
+        self.base = commit(self.repo, path, base_content, "chat base")
+        fork_content = base_content.replace("# base implementation", "# fork customization")
+        fork = commit(self.repo, path, fork_content, "fork deadline customization")
+        git(self.repo, "branch", "fixture/fork", fork)
+        git(self.repo, "checkout", "--quiet", "-b", "fixture/upstream", self.base)
+        upstream_content = base_content.replace(
+            "# base implementation", "# upstream indexed-fragment implementation"
+        )
+        upstream = commit(self.repo, path, upstream_content, "upstream fragment support")
+        stages = {
+            1: git(self.repo, "rev-parse", f"{self.base}:{path}").stdout.strip(),
+            2: git(self.repo, "rev-parse", f"{fork}:{path}").stdout.strip(),
+            3: git(self.repo, "rev-parse", f"{upstream}:{path}").stdout.strip(),
+        }
+        spec = {
+            "id": "fixture-deadline-resolution-v1",
+            "merge_base_sha": self.base,
+            "path": path,
+            "stage_blobs": stages,
+            "upstream_to_resolved": (
+                ("for line in _lines(response):",
+                 'for line in _lines(response, cfg.get("_reply_deadline", float("inf"))):'),
+                ("for chunk in _sse(response):",
+                 'for chunk in _sse(response, cfg.get("_reply_deadline", float("inf"))):'),
+                ("for event in _sse(response):",
+                 'for event in _sse(response, cfg.get("_reply_deadline", float("inf"))):'),
+            ),
+        }
+        with mock.patch.dict(builder.KNOWN_CONFLICTS, {(fork, upstream): spec}):
+            result = prepare(self.repo, fork, upstream)
+        resolved = (self.repo / path).read_text(encoding="utf-8")
+        self.assertEqual(result["resolution_id"], spec["id"])
+        self.assertIn("# upstream indexed-fragment implementation", resolved)
+        self.assertNotIn("# fork customization", resolved)
+        self.assertEqual(resolved.count('cfg.get("_reply_deadline", float("inf"))'), 3)
+        self.assertEqual(git(self.repo, "rev-list", "--parents", "-n", "1",
+                             result["candidate_sha"]).stdout.strip().split(),
+                         [result["candidate_sha"], fork, upstream])
+
+    def test_reviewed_conflict_resolution_rejects_changed_stage_blobs(self):
+        from scripts import reconciliation_candidate as builder
+        fork, upstream = self.divergent_pair("fork version\n", "upstream version\n")
+        spec = {
+            "id": "fixture-resolution-v1",
+            "merge_base_sha": self.base,
+            "path": "shared.txt",
+            "stage_blobs": {1: "0" * 40, 2: "1" * 40, 3: "2" * 40},
+            "upstream_to_resolved": (),
+        }
+        with mock.patch.dict(builder.KNOWN_CONFLICTS, {(fork, upstream): spec}):
+            with self.assertRaisesRegex(MergeConflict, "conflict content differs"):
+                prepare(self.repo, fork, upstream)
 
     def test_stale_or_malformed_live_source_evidence_fails_closed(self):
         other = "f" * 40
@@ -122,3 +189,4 @@ class ReconciliationCandidateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
