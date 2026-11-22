@@ -204,5 +204,82 @@ class ApprovedSoundtrackWiringTests(unittest.TestCase):
                 fixture_blob(Path(folder), "tests/soundtracks_support.py")
 
 
+class ApprovedPluginDashboardFixtureTests(unittest.TestCase):
+    def test_exact_four_findings_require_both_additional_fixture_blobs(self):
+        from scripts.adjudicate_scan import (
+            PLUGIN_DASHBOARD_BLOB, PLUGIN_DASHBOARD_PATH, SOUNDTRACK_BLOB,
+        )
+        records = proposed_findings() + [{
+            "File": "/source/" + PLUGIN_DASHBOARD_PATH,
+            "RuleID": "generic-api-key", "StartLine": 183, "EndLine": 183,
+        }]
+        self.assertTrue(evaluate(records, PUBLIC_FIXTURE_BLOB, SOUNDTRACK_BLOB,
+                                 PLUGIN_DASHBOARD_BLOB)[0])
+        self.assertFalse(evaluate(records, PUBLIC_FIXTURE_BLOB,
+                                  SOUNDTRACK_BLOB)[0])
+
+    def test_fourth_fixture_metadata_and_identity_are_exact(self):
+        from scripts.adjudicate_scan import (
+            PLUGIN_DASHBOARD_BLOB, PLUGIN_DASHBOARD_PATH, SOUNDTRACK_BLOB,
+        )
+        records = proposed_findings() + [{
+            "File": "/source/" + PLUGIN_DASHBOARD_PATH,
+            "RuleID": "generic-api-key", "StartLine": 183, "EndLine": 183,
+        }]
+        for key, value in {
+            "File": "/source/tests/other.py",
+            "RuleID": "github-pat",
+            "StartLine": 184,
+            "EndLine": 184,
+        }.items():
+            bad = deepcopy(records)
+            bad[-1][key] = value
+            self.assertFalse(evaluate(bad, PUBLIC_FIXTURE_BLOB,
+                                      SOUNDTRACK_BLOB, PLUGIN_DASHBOARD_BLOB)[0])
+        self.assertFalse(evaluate(records, PUBLIC_FIXTURE_BLOB,
+                                  SOUNDTRACK_BLOB, "0" * 40)[0])
+        self.assertFalse(evaluate(records + [records[-1]], PUBLIC_FIXTURE_BLOB,
+                                  SOUNDTRACK_BLOB, PLUGIN_DASHBOARD_BLOB)[0])
+
 if __name__ == "__main__":
     unittest.main()
+
+
+
+
+class ApprovedPluginDashboardFixtureTests(unittest.TestCase):
+    def test_exact_four_findings_require_both_additional_fixture_blobs(self):
+        from scripts.adjudicate_scan import (
+            PLUGIN_DASHBOARD_BLOB, PLUGIN_DASHBOARD_PATH, SOUNDTRACK_BLOB,
+        )
+        records = proposed_findings() + [{
+            "File": "/source/" + PLUGIN_DASHBOARD_PATH,
+            "RuleID": "generic-api-key", "StartLine": 183, "EndLine": 183,
+        }]
+        self.assertTrue(evaluate(records, PUBLIC_FIXTURE_BLOB, SOUNDTRACK_BLOB,
+                                 PLUGIN_DASHBOARD_BLOB)[0])
+        self.assertFalse(evaluate(records, PUBLIC_FIXTURE_BLOB,
+                                  SOUNDTRACK_BLOB)[0])
+
+    def test_fourth_fixture_metadata_and_identity_are_exact(self):
+        from scripts.adjudicate_scan import (
+            PLUGIN_DASHBOARD_BLOB, PLUGIN_DASHBOARD_PATH, SOUNDTRACK_BLOB,
+        )
+        records = proposed_findings() + [{
+            "File": "/source/" + PLUGIN_DASHBOARD_PATH,
+            "RuleID": "generic-api-key", "StartLine": 183, "EndLine": 183,
+        }]
+        for key, value in {
+            "File": "/source/tests/other.py",
+            "RuleID": "github-pat",
+            "StartLine": 184,
+            "EndLine": 184,
+        }.items():
+            bad = deepcopy(records)
+            bad[-1][key] = value
+            self.assertFalse(evaluate(bad, PUBLIC_FIXTURE_BLOB,
+                                      SOUNDTRACK_BLOB, PLUGIN_DASHBOARD_BLOB)[0])
+        self.assertFalse(evaluate(records, PUBLIC_FIXTURE_BLOB,
+                                  SOUNDTRACK_BLOB, "0" * 40)[0])
+        self.assertFalse(evaluate(records + [records[-1]], PUBLIC_FIXTURE_BLOB,
+                                  SOUNDTRACK_BLOB, PLUGIN_DASHBOARD_BLOB)[0])
