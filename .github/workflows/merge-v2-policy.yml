@@ -60,7 +60,7 @@ on:
       - .github/workflows/merge-v2-policy.yml
   workflow_dispatch:
   schedule:
-    - cron: '27 * * * *'
+    - cron: '22 * * * *'
 
 permissions:
   contents: read
