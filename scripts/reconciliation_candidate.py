@@ -327,9 +327,14 @@ def _apply_candidate_adjustments(repo: Path, adjustments: tuple[dict, ...]) -> b
             resolved = _apply_replacements(content, adjustment["replacements"])
         except MergeConflict:
             if _adjustment_contract_satisfied(content, adjustment):
-                # Upstream already carries the reviewed behavior. Treat it as
-                # satisfied without rewriting newer source.
-                continue
+                expected_output_blob = adjustment.get("resolved_blob_sha")
+                if expected_output_blob is not None:
+                    if _git_blob_sha(content) == expected_output_blob:
+                        # The exact reviewed output is already present.
+                        continue
+                elif adjustment.get("required_markers"):
+                    # Without an output pin, require affirmative behavior evidence.
+                    continue
             raise
         if not _adjustment_contract_satisfied(resolved, adjustment):
             raise MergeConflict("candidate adjustment postconditions failed; preserving both source refs")

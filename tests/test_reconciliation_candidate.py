@@ -291,6 +291,71 @@ class ReconciliationCandidateTests(unittest.TestCase):
         entry = git(self.repo, "ls-files", "--stage", "--", "selection.py").stdout
         self.assertIn(_git_blob_sha("patched source\n"), entry)
 
+    def test_candidate_adjustment_noop_requires_matching_output_pin(self):
+        from scripts.reconciliation_candidate import _apply_candidate_adjustments
+        target = self.repo / "selection.py"
+        content = "current source\n"
+        target.write_bytes(content.encode("utf-8"))
+        git(self.repo, "add", "--", "selection.py")
+        adjustment = {
+            "path": "selection.py",
+            "input_blob_sha": _git_blob_sha(content),
+            "resolved_blob_sha": _git_blob_sha("patched source\n"),
+            "replacements": (("missing anchor\n", "patched source\n"),),
+        }
+        with self.assertRaises(MergeConflict):
+            _apply_candidate_adjustments(self.repo, (adjustment,))
+        self.assertEqual(target.read_bytes(), content.encode("utf-8"))
+
+    def test_candidate_adjustment_noop_rejects_duplicate_anchor(self):
+        from scripts.reconciliation_candidate import _apply_candidate_adjustments
+        target = self.repo / "selection.py"
+        content = "duplicate anchor\nduplicate anchor\n"
+        target.write_bytes(content.encode("utf-8"))
+        git(self.repo, "add", "--", "selection.py")
+        adjustment = {
+            "path": "selection.py",
+            "input_blob_sha": _git_blob_sha(content),
+            "resolved_blob_sha": _git_blob_sha("patched source\n"),
+            "replacements": (("duplicate anchor\n", "patched source\n"),),
+        }
+        with self.assertRaises(MergeConflict):
+            _apply_candidate_adjustments(self.repo, (adjustment,))
+        self.assertEqual(target.read_bytes(), content.encode("utf-8"))
+
+    def test_candidate_adjustment_noop_accepts_matching_output_pin(self):
+        from scripts.reconciliation_candidate import _apply_candidate_adjustments
+        target = self.repo / "selection.py"
+        content = "patched source\n"
+        target.write_bytes(content.encode("utf-8"))
+        git(self.repo, "add", "--", "selection.py")
+        before = git(self.repo, "write-tree").stdout.strip()
+        adjustment = {
+            "path": "selection.py",
+            "input_blob_sha": _git_blob_sha(content),
+            "resolved_blob_sha": _git_blob_sha(content),
+            "replacements": (("missing anchor\n", "patched source\n"),),
+        }
+        self.assertFalse(_apply_candidate_adjustments(self.repo, (adjustment,)))
+        self.assertEqual(target.read_bytes(), content.encode("utf-8"))
+        self.assertEqual(git(self.repo, "write-tree").stdout.strip(), before)
+
+    def test_candidate_adjustment_noop_enforces_output_pin_with_markers(self):
+        from scripts.reconciliation_candidate import _apply_candidate_adjustments
+        target = self.repo / "selection.py"
+        content = "required behavior is present\nnew upstream detail\n"
+        target.write_bytes(content.encode("utf-8"))
+        git(self.repo, "add", "--", "selection.py")
+        adjustment = {
+            "path": "selection.py",
+            "resolved_blob_sha": _git_blob_sha("different pinned output\n"),
+            "replacements": (("missing anchor\n", "replacement\n"),),
+            "required_markers": ("required behavior is present",),
+        }
+        with self.assertRaises(MergeConflict):
+            _apply_candidate_adjustments(self.repo, (adjustment,))
+        self.assertEqual(target.read_bytes(), content.encode("utf-8"))
+
     def test_candidate_adjustment_rejects_crlf_index_preimage_before_decoding(self):
         from scripts.reconciliation_candidate import _apply_candidate_adjustments
         target = self.repo / "selection.py"
