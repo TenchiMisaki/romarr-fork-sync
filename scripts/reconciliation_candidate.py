@@ -280,7 +280,7 @@ def _adjustment_contract_satisfied(content: str, adjustment: dict) -> bool:
             or not isinstance(forbidden, (tuple, list))
             or any(not isinstance(value, str) or not value for value in (*required, *forbidden))):
         raise MergeConflict("candidate adjustment contract is invalid; preserving both source refs")
-    return (all(marker in content for marker in required)
+    return (all(content.count(marker) == 1 for marker in required)
             and all(marker not in content for marker in forbidden))
 
 

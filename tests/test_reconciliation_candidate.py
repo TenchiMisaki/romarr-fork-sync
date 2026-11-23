@@ -356,6 +356,21 @@ class ReconciliationCandidateTests(unittest.TestCase):
             _apply_candidate_adjustments(self.repo, (adjustment,))
         self.assertEqual(target.read_bytes(), content.encode("utf-8"))
 
+    def test_candidate_adjustment_noop_rejects_duplicate_reviewed_markers(self):
+        from scripts.reconciliation_candidate import _apply_candidate_adjustments
+        target = self.repo / "selection.py"
+        content = "reviewed seam\\nreviewed seam\\naccept condition\\naccept condition\\n"
+        target.write_bytes(content.encode("utf-8"))
+        git(self.repo, "add", "--", "selection.py")
+        adjustment = {
+            "path": "selection.py",
+            "replacements": (("missing anchor\\n", "patched seam\\n"),),
+            "required_markers": ("reviewed seam", "accept condition"),
+        }
+        with self.assertRaises(MergeConflict):
+            _apply_candidate_adjustments(self.repo, (adjustment,))
+        self.assertEqual(target.read_bytes(), content.encode("utf-8"))
+
     def test_candidate_adjustment_rejects_crlf_index_preimage_before_decoding(self):
         from scripts.reconciliation_candidate import _apply_candidate_adjustments
         target = self.repo / "selection.py"
