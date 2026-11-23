@@ -2,7 +2,7 @@
 
 > **Current change — November 22, 2026:** The owner has directed retirement of the custom scheduled fork-sync controller and a return to GitHub's manual **Sync fork** workflow. This branch proposes deleting only `.github/workflows/romarr-sync.yml`. Until that change merges, the scheduled workflow on `main` remains installed.
 >
-> After merge, updates are manual: open `TenchiMisaki/romarr`, use **Sync fork**, review the listed commits, then choose **Update branch**. This does not schedule future updates. The current public fork is diverged (41 fork-only commits and 22 upstream commits), and an active ruleset forbids non-fast-forward updates; GitHub's native update may therefore be unable to resolve the present divergence. If it reports conflicts or is blocked, stop and do not force-push or weaken branch protection.
+> After merge, the custom schedule is gone. GitHub's native **Sync fork** action is manual. Before choosing **Update branch**, verify the exact current upstream and fork tips, validate the proposed update against current ROMarr source, meet the effective Homelab 00/70 publication and branch-protection requirements, independently read back the expected refs, and obtain the separately scoped owner decision for this public write. Do not proceed until every gate passes. The current fork is diverged (41 fork-only commits and 22 upstream commits), and an active ruleset forbids non-fast-forward updates, so the native update may be blocked. If GitHub reports conflicts or protection blocks the update, stop; do not force-push or weaken protection.
 >
 > This retirement does not delete scripts, credentials, repository variables, historical evidence, or the separate `merge-v2-policy.yml` candidate-validation workflow. That validation workflow does not update the public fork.
 >
@@ -68,4 +68,4 @@ For divergence or safety failure, preserve the refs and investigate the recorded
 
 **While the retirement change is pending:** setting `ROMARR_SYNC_ENABLED=false` (or removing it) prevents an eligible scheduled write, but does not cancel queued or in-progress runs. Deleting the workflow after merge stops future scheduled/manual runs but does not cancel an already-running job or revoke its token. Independently read the public fork's `main` ref after any active run completes. Never use force push or reset to recover; preserve existing commits and follow current `00`/`70` approval and recovery rules.
 
-[Existing workflow](.github/workflows/romarr-sync.yml) · [Installed code](scripts/sync.py) · [History/path preflight](scripts/check_fast_forward_tree.py) · [Superseded v2 plan](docs/SYNC-V2-PLAN.md)
+Retained components: [Controller script](scripts/sync.py) · [History/path preflight](scripts/check_fast_forward_tree.py) · [Superseded v2 plan](docs/SYNC-V2-PLAN.md)
