@@ -1,14 +1,10 @@
-# ROMarr fork — return to GitHub's native sync
+# ROMarr fork — safe main synchronization
 
-> **Current change — November 22, 2026:** The owner has directed retirement of the custom scheduled fork-sync controller and a return to GitHub's manual **Sync fork** workflow. This branch proposes deleting only `.github/workflows/romarr-sync.yml`. Until that change merges, the scheduled workflow on `main` remains installed.
->
-> After merge, the custom schedule is gone. GitHub's native **Sync fork** action is manual. Before choosing **Update branch**, verify the exact current upstream and fork tips, validate the proposed update against current ROMarr source, meet the effective Homelab 00/70 publication and branch-protection requirements, confirm the current refs, and obtain the separately scoped owner decision for this public write. Immediately before clicking, reread upstream main and stop if its SHA differs from the approved SHA. GitHub's sync operation accepts a branch name, not a pinned commit SHA, so this check narrows but cannot eliminate the race; the upstream tip may advance between the check and click. The post-update readback detects a mismatch after publication; it does not prevent one. If exact frozen-source approval is required, do not use this button. The current fork is diverged (41 fork-only commits and 22 upstream commits), and an active ruleset forbids non-fast-forward updates, so the native update may be blocked. If GitHub reports conflicts or protection blocks the update, stop; do not force-push or weaken protection. After any approved update, independently reread the public fork's main ref and compare its SHA, tree, and commit ancestry with the approved expected result; if they differ, stop and report the mismatch. See [GitHub's Sync fork API documentation](https://docs.github.com/en/rest/branches/branches#sync-a-fork-branch-with-the-upstream-repository).
->
-> This retirement does not delete scripts, credentials, repository variables, historical evidence, or the separate `merge-v2-policy.yml` candidate-validation workflow. That validation workflow does not update the public fork.
->
-> **Historical material below:** It records the former controller's design and evidence. It is not a statement that the custom sync workflow remains installed after this retirement merges.
+This **private** automation repository contains the existing fast-forward-only controller for `TenchiMisaki/romarr:main` and read-only staging work. It never authorizes changes to ROMarr contributor/PR branches, upstream `BlizzHacker/romarr`, or Docker/Proxmox services.
 
-## Historical sync decision table (former controller)
+> **Current decision — November 20, 2026:** The installed `romarr-sync.yml` / `scripts/sync.py` path remains fast-forward-only and fail-closed. A separate, write-free validation path may prepare and test an exact two-parent candidate for verified divergence. This does **not** restore the retired publisher or authorize any public-main write. Owner approval, effective privacy/source checks and independently accepted trusted evidence remain required before any future publication design can be enabled.
+
+## Intended sync decisions
 
 | Verified relationship: personal fork versus official upstream | Behavior |
 |---|---|
@@ -22,7 +18,7 @@ The public fork's relationship is dynamic; read actual fresh GitHub refs before 
 
 The candidate builder records both source SHAs, the common base, candidate commit/tree and ordered parents. Candidate test and scan results bind to those immutable identities. Candidate-controlled tests run without controller checkout, credentials, network access or publication permissions. A successful run means only that the stated candidate checks completed; it does not mean the candidate was reviewed, approved, published, merged or accepted by the separate CI Controller.
 
-## Historical four-item completion ledger — November 16, 2026
+## Four-item completion ledger — one active task (November 16, 2026)
 
 **Decision logic: IMPLEMENTED; operational acceptance: NOT COMPLETE.** Private PRs [#5](https://github.com/TenchiMisaki/romarr-fork-sync/pull/5), [#6](https://github.com/TenchiMisaki/romarr-fork-sync/pull/6), [#10](https://github.com/TenchiMisaki/romarr-fork-sync/pull/10), [#11](https://github.com/TenchiMisaki/romarr-fork-sync/pull/11), and [#12](https://github.com/TenchiMisaki/romarr-fork-sync/pull/12) are merged. Default-branch `scripts/sync.py` was read back at blob `8c5bc532c9527169b5e3ca454e44d2c03b62c9c4`: identical no-op, verified ahead-only no-op, stable diverged warning/no-write, and unknown fail-closed. PR #12's exact reviewed head passed five CI jobs (280 controller tests), with its review finding resolved; **this is not a post-merge scheduled acceptance**. The public-write security hold remains unconditional for otherwise eligible behind-only writes. Reuse that evidence; do not rerun the full ROMarr suite unless the affected source changes or an identified acceptance gate actually requires it.
 
@@ -43,18 +39,18 @@ The candidate builder records both source SHAs, the common base, candidate commi
 
 **Stop conditions:** Only one active completion task remains: **separately authorized manual fork reconciliation**. The owner confirmed receipt of the existing ChatGPT fork-sync divergence report; no duplicate notification system is needed for this simplified workstream. Scheduled divergence/no-write execution is accepted; prior historical Gitleaks work is verified and will not be repeated as project development. The public-write security hold remains in force. Do not reopen the retired two-parent merge publisher, create new backlogs/PRs, add scanner/notification infrastructure without a confirmed need, rerun accepted test suites, or change public refs/production. Treat historical test evidence and future per-publication acceptance separately.
 
-## Former installed controller and private staging
+## Actual installed controller versus private staging
 
-- Until this retirement change merges, `main` still installs `.github/workflows/romarr-sync.yml`, which invokes `scripts/sync.py` at **:11 and :41 UTC**. After merge, that custom workflow is removed; retaining `scripts/sync.py` does not run it automatically.
+- The installed default-branch workflow is `.github/workflows/romarr-sync.yml` and invokes `scripts/sync.py` at **:11 and :41 UTC**. GitHub scheduling may be delayed. A manual `workflow_dispatch` defaults to dry run.
 - `scripts/sync.py` enforces fixed repository identities, no-force behind-only ref updates, read-only retries, redirected-API refusal, and verified ahead-only no-op. **Its installed default-branch write path does not yet include an independently accepted outgoing-history/privacy/secret prepublication gate.**
 - Private merged PR #3 added API redirect protection. Private merged PR #4 introduced `scripts/check_fast_forward_tree.py` as a **read-only path/history preflight**. That preflight is **not integrated into the installed sync write path and is not a secret scanner**.
 - Private merged PR #5 retired the v2 auto-merge design and its proposed policy amendment. The older v2 code and tests remain historical/staged evidence, not authority for unattended publication.
 - [Private merged PR #6](https://github.com/TenchiMisaki/romarr-fork-sync/pull/6) installed the **temporary fail-closed publication hold** in default-branch `scripts/sync.py` (merge commit `10c4bf8a9164e4bf189bd8bad20eb7722777c242`, independently read back). When the fork is verified BEHIND ONLY and scheduled writes are enabled, the runner now blocks before any public ref update until an independently accepted privacy/secret prepublication gate is implemented. **This is a safety stop, not completion of that gate or proof of a scheduled run.**
 - `scripts/notification_policy.py` is **pure, testable decision logic**; it does not establish a connected alert sender, durable state, delivery receipts, or actual user notification.
 
-## Retained script — security hold
+## Write enablement — security hold
 
-The workflow retirement leaves the old script, repository variable, and token untouched. Do not manually run or reinstall the retained script for unattended public writes unless the effective Homelab `00`/`70` publication requirements and independent security gate have been accepted. A token, Actions variable, CodeRabbit success, or clean private PR is not sufficient.
+**Do not set or retain `ROMARR_SYNC_ENABLED=true` for unattended public writes until the effective Homelab `00`/`70` publication requirements and the implemented independent security gate have been explicitly accepted.** The existence of a token, an Actions variable, CodeRabbit success, or a clean private PR is not sufficient.
 
 To disarm unattended writes, set the repository Actions variable `ROMARR_SYNC_ENABLED` explicitly to `false` or remove it. The installed script compares its value **case-insensitively**; `TRUE`, `True`, and `true` all enable writes, so changing letter case is **not** an emergency stop. Confirm the variable and subsequent actual workflow behavior; changing it does not stop an already-running job. This documentation change does not read, change, or revoke repository secrets, variables, or branch protections.
 
@@ -66,6 +62,6 @@ Use current-head GitHub Actions **job results**, complete CodeRabbit comments/th
 
 For divergence or safety failure, preserve the refs and investigate the recorded reason. Workflow failures and GitHub notifications must not be assumed to guarantee delivery. Integrate and verify one actionable alert path with real delivery/readback and failure tests before calling notifications accepted.
 
-**While the retirement change is pending:** setting `ROMARR_SYNC_ENABLED=false` (or removing it) prevents an eligible scheduled write, but does not cancel queued or in-progress runs. Deleting the workflow after merge stops future scheduled/manual runs but does not cancel an already-running job or revoke its token. Independently read the public fork's `main` ref after any active run completes. Never use force push or reset to recover; preserve existing commits and follow current `00`/`70` approval and recovery rules.
+**Emergency stop:** set `ROMARR_SYNC_ENABLED=false` (or remove it) and, when warranted, disable the private workflow in GitHub Actions. **Disabling a workflow does not cancel existing runs.** Cancel any queued or in-progress sync runs, verify none remain active, and independently re-read the public fork's `main` ref to check whether an earlier run already updated it. An already-running job may have received the previously enabled variable before the change. Disabling a workflow does not revoke its token. Never use force push or reset to recover; preserve existing commits and follow current `00`/`70` approval and recovery rules.
 
-Retained components: [Controller script](scripts/sync.py) · [History/path preflight](scripts/check_fast_forward_tree.py) · [Superseded v2 plan](docs/SYNC-V2-PLAN.md)
+[Existing workflow](.github/workflows/romarr-sync.yml) · [Installed code](scripts/sync.py) · [History/path preflight](scripts/check_fast_forward_tree.py) · [Superseded v2 plan](docs/SYNC-V2-PLAN.md)
