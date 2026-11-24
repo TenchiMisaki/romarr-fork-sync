@@ -1,0 +1,8 @@
+inheritance: true
+reviews:
+  auto_review:
+    enabled: false
+    description_keyword: ""
+    labels: []
+  high_level_summary: false
+  review_status: false
