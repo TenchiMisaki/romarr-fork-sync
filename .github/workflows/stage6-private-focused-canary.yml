@@ -1,0 +1,188 @@
+name: ROMarr private focused canary (manual)
+
+# Manual-only, no source PR selection, publication, dispatch or schedule.
+# Focused immutable-source test only. NOT an accepted PR receipt.
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: romarr-stage6-source-pilot-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  isolated_source:
+    if: github.repository == 'TenchiMisaki/romarr-fork-sync' && github.event.repository.private == true
+    name: Run one real ROMarr test file in offline container
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions: {}
+    steps:
+      - name: Fetch immutable public ROMarr source and test without credentials
+        id: source
+        shell: bash
+        env:
+          EXPECTED_SOURCE_SHA: 3c9896d2406d331c4f25c8a9f661c711ffe51745
+        run: |
+          set -euo pipefail
+          umask 077
+          if [[ ! "$EXPECTED_SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo 'BLOCKED: invalid fixed source identity' >&2
+            exit 1
+          fi
+          if [[ -z "${RUNNER_TEMP:-}" || ! -d "$RUNNER_TEMP" ]]; then
+            echo 'BLOCKED: runner temporary directory missing' >&2
+            exit 1
+          fi
+          source_dir="$(mktemp -d "${RUNNER_TEMP}/stage6-source.XXXXXXXX")"
+          result_dir="$(mktemp -d "${RUNNER_TEMP}/stage6-result.XXXXXXXX")"
+          build_dir="$(mktemp -d "${RUNNER_TEMP}/stage6-image.XXXXXXXX")"
+          image="romarr-stage6-pilot-${GITHUB_RUN_ID}"
+          cleanup() {
+            docker image rm "$image" >/dev/null 2>&1 || true
+            rm -rf -- "$source_dir" "$result_dir" "$build_dir"
+          }
+          trap cleanup EXIT
+          git init -q "$source_dir"
+          git -C "$source_dir" remote add origin https://github.com/TenchiMisaki/romarr.git
+          timeout 75s git -C "$source_dir" -c protocol.version=2 \
+            fetch --quiet --no-tags --depth=1 origin "$EXPECTED_SOURCE_SHA"
+          git -C "$source_dir" checkout -q --detach FETCH_HEAD
+          actual_sha="$(git -C "$source_dir" rev-parse --verify HEAD)"
+          if [[ "$actual_sha" != "$EXPECTED_SOURCE_SHA" ]]; then
+            echo 'BLOCKED: checkout source SHA mismatch' >&2
+            exit 1
+          fi
+          if ! source_status="$(git -C "$source_dir" status --porcelain --untracked-files=all)"; then
+            echo 'BLOCKED: source checkout status could not be verified' >&2
+            exit 1
+          fi
+          if [[ -n "$source_status" ]]; then
+            echo 'BLOCKED: source checkout is not clean' >&2
+            exit 1
+          fi
+          if [[ ! -f "$source_dir/tests/test_wired.py" || ! -f "$source_dir/pytest.ini" ]]; then
+            echo 'BLOCKED: required source test files absent' >&2
+            exit 1
+          fi
+          cat > "$build_dir/Dockerfile" <<'DOCKERFILE'
+          FROM --platform=linux/amd64 python:3.13.18-slim@sha256:aaf08c5490d52cd92bc27142a5215b1e47355a5eaf9adfad2a0fbc022d0b5490
+          RUN python -m pip install --no-cache-dir 'pytest==9.2.0'
+          WORKDIR /src
+          DOCKERFILE
+          timeout 240s docker build --quiet --pull --platform linux/amd64 --tag "$image" "$build_dir" >/dev/null
+          set +e
+          timeout 300s docker run --rm --platform linux/amd64 --network none --read-only \
+            --cap-drop ALL --security-opt no-new-privileges \
+            --pids-limit 128 --memory 1024m --cpus 2 \
+            --user "$(id -u):$(id -g)" \
+            --mount "type=bind,source=${source_dir},target=/src,readonly" \
+            --mount "type=bind,source=${result_dir},target=/out" \
+            --tmpfs /tmp:rw,nosuid,nodev,size=128m \
+            --env PYTHONDONTWRITEBYTECODE=1 \
+            --env PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 \
+            "$image" /bin/sh -c \
+            'umask 077; python -m pytest -q -p no:cacheprovider --junitxml=/out/private.xml tests/test_wired.py > /out/private.stdout 2> /out/private.stderr'
+          test_exit=$?
+          set -e
+          if [[ "$test_exit" != 0 ]]; then
+            echo 'BLOCKED: isolated focused ROMarr source tests did not pass' >&2
+            exit 1
+          fi
+          RESULT_DIR="$result_dir" RAW_EXIT="$test_exit" \
+          EXPECTED_SOURCE_SHA="$EXPECTED_SOURCE_SHA" python3 - <<'PYTHON'
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import stat
+          """Check case identities in JUnit from the reviewed, focused wiring canary."""
+          import hashlib
+          import re
+          from xml.etree import ElementTree
+
+          CASE_CLASS = "tests.test_wired"
+          CASE_NAME = re.compile(
+              r"test_the_service_can_reach_every_module\[[A-Za-z_][A-Za-z0-9_]*\]"
+              r"|test_the_exemption_list_stays_small"
+          )
+
+
+          def verify_focused_inventory(report: bytes, expected_count: int, expected_digest: str) -> list[str]:
+              """Verify the exact ordered passing list without publishing case identities.
+
+              This checks the report contents. The caller owns report provenance.
+              """
+              if (type(report) is not bytes or not 0 < len(report) <= 500_000
+                      or type(expected_count) is not int or not 1 <= expected_count <= 256
+                      or not re.fullmatch(r"[a-f0-9]{64}", expected_digest)):
+                  raise ValueError("Invalid focused inventory inputs")
+              try:
+                  xml = report.decode("utf-8")
+                  if "\x00" in xml or re.search(r"<!\s*(?:DOCTYPE|ENTITY)\b", xml, re.I):
+                      raise ValueError("Unsafe focused inventory XML")
+                  document = ElementTree.fromstring(xml)
+              except (UnicodeError, ElementTree.ParseError):
+                  raise ValueError("Invalid focused inventory XML") from None
+
+              if document.tag != "testsuites" or len(document) != 1 or document[0].tag != "testsuite":
+                  raise ValueError("Unexpected focused inventory structure")
+              suite = document[0]
+              totals = {"tests": str(expected_count), "failures": "0", "errors": "0", "skipped": "0"}
+              if len(suite) != expected_count or any(suite.get(key) != value for key, value in totals.items()):
+                  raise ValueError("Unexpected focused inventory totals")
+
+              nodes = []
+              for case in suite:
+                  name = case.get("name", "")
+                  if (case.tag != "testcase" or case.get("classname") != CASE_CLASS
+                          or not CASE_NAME.fullmatch(name) or len(case)):
+                      raise ValueError("Unexpected focused case identity or outcome")
+                  nodes.append(f"tests/test_wired.py::{name}")
+
+              fingerprint = hashlib.sha256(("\n".join(nodes) + "\n").encode("utf-8")).hexdigest()
+              if len(set(nodes)) != expected_count or fingerprint != expected_digest:
+                  raise ValueError("Focused inventory does not match the baseline")
+              return nodes
+
+          if os.environ.get('RAW_EXIT') != '0':
+              raise SystemExit('BLOCKED: raw test exit was nonzero')
+          root = Path(os.environ['RESULT_DIR'])
+          if root.is_symlink() or not root.is_dir():
+              raise SystemExit('BLOCKED: result directory invalid')
+          source = root / 'private.xml'
+          if source.is_symlink() or not source.is_file():
+              raise SystemExit('BLOCKED: private result file missing')
+          info = source.lstat()
+          if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or
+                  info.st_mode & 0o077 or not 0 < info.st_size <= 500_000):
+              raise SystemExit('BLOCKED: private result file unsafe')
+          total = 70
+          try:
+              nodes = verify_focused_inventory(source.read_bytes(), total, 'd38c3a6bce1289857259db2d513a5914cf362773f4748de61b84aac8dc367665')
+          except ValueError:
+              raise SystemExit('BLOCKED: focused JUnit inventory failed validation') from None
+          source_sha = os.environ['EXPECTED_SOURCE_SHA']
+          if not re.fullmatch('[a-f0-9]{40}', source_sha):
+              raise SystemExit('BLOCKED: invalid source output SHA')
+          report = {
+              'schema': 'romarr-focused-case-results-v1',
+              'source_sha': source_sha,
+              'workflow_sha': os.environ['GITHUB_WORKFLOW_SHA'],
+              'run_id': int(os.environ['GITHUB_RUN_ID']),
+              'run_attempt': int(os.environ['GITHUB_RUN_ATTEMPT']),
+              'test_command_exit_code': 0,
+              'cases': [{'test_id': node, 'outcome': 'passed'} for node in nodes],
+          }
+          destination = Path(os.environ['RUNNER_TEMP']) / 'romarr-focused-case-results.json'
+          with destination.open('x', encoding='ascii', newline='\n') as out:
+              out.write(json.dumps(report, sort_keys=True, separators=(',', ':')) + '\n')
+          PYTHON
+      - name: Upload private attempt-specific focused results
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: romarr-focused-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/romarr-focused-case-results.json
+          if-no-files-found: error
+          retention-days: 1
