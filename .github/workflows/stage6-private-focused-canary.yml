@@ -1,9 +1,13 @@
 name: ROMarr private focused canary (manual)
 
-# Manual-only, no source PR selection, publication, dispatch or schedule.
+# Manual canary with one same-repository PR allowed to validate workflow changes.
 # Focused immutable-source test only. NOT an accepted PR receipt.
 on:
   workflow_dispatch:
+  pull_request:
+    types: [synchronize]
+    branches: [main]
+    paths: ['.github/workflows/stage6-private-focused-canary.yml']
 
 permissions: {}
 
@@ -13,7 +17,13 @@ concurrency:
 
 jobs:
   isolated_source:
-    if: github.repository == 'TenchiMisaki/romarr-fork-sync' && github.event.repository.private == true
+    if: >-
+      github.repository == 'TenchiMisaki/romarr-fork-sync' &&
+      github.event.repository.private == true &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.pull_request.number == 36 &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.head_ref == 'work/phase1-verifier-versioned-inventory'))
     name: Run one real ROMarr test file in offline container
     runs-on: ubuntu-24.04
     timeout-minutes: 15
