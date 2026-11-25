@@ -186,3 +186,91 @@ jobs:
           path: ${{ runner.temp }}/romarr-focused-case-results.json
           if-no-files-found: error
           retention-days: 1
+
+  verify_focused_results:
+    if: github.repository == 'TenchiMisaki/romarr-fork-sync' && github.event.repository.private == true
+    needs: isolated_source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Download this attempt's private focused report
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: romarr-focused-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/focused-verifier
+      - name: Verify report identity, exact test inventory, and outcomes
+        shell: bash
+        env:
+          EXPECTED_SOURCE_SHA: 3c9896d2406d331c4f25c8a9f661c711ffe51745
+          EXPECTED_INVENTORY_SHA256: d38c3a6bce1289857259db2d513a5914cf362773f4748de61b84aac8dc367665
+        run: |
+          python3 -I -S - <<'PYTHON'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          def require(condition, reason):
+              if not condition:
+                  raise ValueError(reason)
+
+          def verify(report):
+              expected_identity = {
+                  'schema': 'romarr-focused-case-results-v1',
+                  'source_sha': os.environ['EXPECTED_SOURCE_SHA'],
+                  'workflow_sha': os.environ['GITHUB_WORKFLOW_SHA'],
+                  'run_id': int(os.environ['GITHUB_RUN_ID']),
+                  'run_attempt': int(os.environ['GITHUB_RUN_ATTEMPT']),
+                  'test_command_exit_code': 0,
+              }
+              require(type(report) is dict and report.keys() == expected_identity.keys() | {'cases'},
+                      'Invalid report shape')
+              for key, value in expected_identity.items():
+                  require(type(report[key]) is type(value) and report[key] == value,
+                          'Report identity or exit code mismatch')
+              cases = report['cases']
+              require(type(cases) is list and len(cases) == 70, 'Wrong test count')
+              nodes = []
+              for case in cases:
+                  require(type(case) is dict and case.keys() == {'test_id', 'outcome'},
+                          'Invalid test case shape')
+                  node = case['test_id']
+                  require(type(node) is str and node.isascii() and node.isprintable(),
+                          'Invalid test ID')
+                  require(case['outcome'] == 'passed', 'Nonpassing test result')
+                  nodes.append(node)
+              digest = hashlib.sha256(('\n'.join(nodes) + '\n').encode('utf-8')).hexdigest()
+              require(digest == os.environ['EXPECTED_INVENTORY_SHA256'],
+                      'Unexpected test inventory')
+
+          directory = Path(os.environ['RUNNER_TEMP']) / 'focused-verifier'
+          try:
+              report_path = directory / 'romarr-focused-case-results.json'
+              require(set(directory.iterdir()) == {report_path}, 'Unexpected report files')
+              require(report_path.is_file() and not report_path.is_symlink(), 'Invalid report file')
+              with report_path.open('rb') as source:
+                  raw = source.read(16385)
+              require(0 < len(raw) <= 16384, 'Invalid report size')
+              report = json.loads(raw)
+              canonical = json.dumps(report, sort_keys=True, separators=(',', ':')) + '\n'
+              require(raw == canonical.encode('ascii'), 'Noncanonical report')
+              verify(report)
+
+              cases = report['cases']
+              controls = (
+                  (cases[:-1], 'Wrong test count'),
+                  ([dict(cases[0], test_id='synthetic_substitution'), *cases[1:]], 'Unexpected test inventory'),
+                  ([dict(cases[0], outcome='skipped'), *cases[1:]], 'Nonpassing test result'),
+              )
+              for invalid_cases, reason in controls:
+                  try:
+                      verify(dict(report, cases=invalid_cases))
+                  except ValueError as error:
+                      require(str(error) == reason, 'Negative control rejected for wrong reason')
+                  else:
+                      raise ValueError('Negative control was accepted')
+          except (OSError, ValueError, RecursionError):
+              raise SystemExit('BLOCKED: focused report verification failed') from None
+          print('PASS: complete focused report accepted and three negative controls rejected')
+          PYTHON
