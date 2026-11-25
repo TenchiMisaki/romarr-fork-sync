@@ -1,0 +1,67 @@
+name: Phase 1 inventory generation proof
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/phase1-inventory-generation-proof.yml'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  verify_generation:
+    if: github.repository == 'TenchiMisaki/romarr-fork-sync' && github.event.repository.private == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check inventory advancement and rollback with disposable Git commits
+        shell: bash
+        run: |
+          python3 -I -S - <<'PYTHON'
+          import re
+          import subprocess
+          import tempfile
+          from pathlib import Path
+          
+          def validate(previous, proposed):
+              if not all(re.fullmatch(rb'[1-9][0-9]{0,8}\n', value) for value in (previous, proposed)):
+                  raise ValueError('malformed generation')
+              if int(proposed) != int(previous) + 1:
+                  raise ValueError('generation must advance by one')
+          
+          with tempfile.TemporaryDirectory() as directory:
+              root = Path(directory)
+              def git(*args):
+                  return subprocess.check_output(['git', '-C', directory, *args])
+              git('init', '-q')
+              git('config', 'user.name', 'Inventory canary')
+              git('config', 'user.email', 'inventory-canary@example.invalid')
+          
+              def commit(generation):
+                  (root / 'generation').write_bytes(generation)
+                  git('add', 'generation')
+                  git('commit', '-qm', 'Synthetic inventory revision')
+                  return git('rev-parse', 'HEAD').decode().strip()
+          
+              previous = commit(b'1\n')
+              current = commit(b'2\n')
+              rollback = commit(b'1\n')
+              def read(commit_id):
+                  return git('show', f'{commit_id}:generation')
+          
+              validate(read(previous), read(current))
+              print('PASS: generation 1 to 2')
+              git('merge-base', '--is-ancestor', current, rollback)
+              for label, candidate, expected in (
+                  ('fast-forward rollback', read(rollback), 'generation must advance by one'),
+                  ('same generation', read(current), 'generation must advance by one'),
+                  ('malformed generation', b'03\n', 'malformed generation'),
+              ):
+                  try:
+                      validate(read(current), candidate)
+                  except ValueError as error:
+                      if str(error) != expected:
+                          raise
+                      print(f'PASS: rejected {label}')
+                  else:
+                      raise AssertionError(f'Accepted {label}')
+          PYTHON
