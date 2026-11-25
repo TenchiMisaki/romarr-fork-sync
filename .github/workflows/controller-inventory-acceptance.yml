@@ -1,0 +1,139 @@
+name: CI Controller private inventory acceptance
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  inventory_acceptance:
+    if: github.repository == 'TenchiMisaki/romarr-fork-sync' && github.event.repository.private == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Fetch the exact public controller revision without credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q "$RUNNER_TEMP/controller"
+          git -C "$RUNNER_TEMP/controller" fetch --no-tags --depth=1 https://github.com/TenchiMisaki/romarr-ci-controller.git 7a24525fd6fd4a7da37f2968a17f37cb6b098e63
+          git -C "$RUNNER_TEMP/controller" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/controller" rev-parse HEAD)" = 7a24525fd6fd4a7da37f2968a17f37cb6b098e63
+      - name: Read private inventory and exercise controller checkpoint recovery
+        shell: bash
+        env:
+          INVENTORY_TOKEN: ${{ github.token }}
+        run: |
+          python3 -I -S - <<'PYTHON'
+          import hashlib
+          import io
+          import json
+          import os
+          import pathlib
+          import sys
+          import tempfile
+          import urllib.request
+          import zipfile
+          
+          sys.path.insert(0, str(pathlib.Path(os.environ['RUNNER_TEMP']) / 'controller/controller'))
+          from source_receipt_v2 import (
+              InventoryCheckpoint, PlatformRejected, canonical, private_inventory_reader,
+              verify_private_source_evidence,
+          )
+          
+          INVENTORY_COMMIT = 'b21e2a16e4e79b492b490ba094e21561e6c24a24'
+          INVENTORY_DIGEST = '3705fe75d26631f29ae98da4a51397df92b52e2144b742a0ef97f1c10ce661ae'
+          
+          
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, request, file, code, message, headers, new_url):
+                  return None
+          
+          
+          def load_private_inventory():
+              request = urllib.request.Request(
+                  'https://api.github.com/repos/TenchiMisaki/romarr-fork-sync/contents/'
+                  'inventories/phase1/focused-linux.json?ref=' + INVENTORY_COMMIT,
+                  headers={'Authorization': 'Bearer ' + os.environ.pop('INVENTORY_TOKEN'),
+                           'Accept': 'application/vnd.github.raw+json'},
+              )
+              with urllib.request.build_opener(NoRedirect).open(request, timeout=20) as response:
+                  raw = response.read(16385)
+              return raw
+          
+          
+          def exercise(raw):
+              if hashlib.sha256(raw).hexdigest() != INVENTORY_DIGEST:
+                  raise ValueError('Private inventory digest mismatch')
+              inventory = json.loads(raw)
+              nodes = inventory['case_ids']
+              if inventory['generation'] != 1 or len(nodes) != 70 or len(set(nodes)) != 70:
+                  raise ValueError('Private inventory shape mismatch')
+              target = dict(kind='focused_source_commit', platform='source-linux',
+                            repository='TenchiMisaki/romarr', source_sha=inventory['source_sha'])
+              producer = dict(controller_repository='TenchiMisaki/romarr-fork-sync',
+                              controller_sha='c'*40, workflow_path='.github/workflows/controller-inventory-acceptance.yml',
+                              workflow_sha='d'*40, run_id=123, run_attempt=1, job_id=456, job_name='synthetic')
+              receipt = dict(schema='romarr-source-receipt-v2', target=target, producer=producer)
+              def record(generation, commit):
+                  raw_record = canonical(dict(target=target, generation=generation,
+                                              valid_from=10, valid_until=40, case_ids=nodes))
+                  return (commit, 'sha256:' + hashlib.sha256(raw_record).hexdigest()), raw_record
+              old_pin, old_document = record(1, INVENTORY_COMMIT)
+              new_pin, new_document = record(2, 'e'*40)
+          
+              def result_archive():
+                  payload = dict(schema='romarr-focused-case-results-v1', source_sha=inventory['source_sha'],
+                                 workflow_sha='d'*40, run_id=123, run_attempt=1, test_command_exit_code=0,
+                                 cases=[dict(test_id=node, outcome='passed') for node in nodes])
+                  stream = io.BytesIO()
+                  with zipfile.ZipFile(stream, 'w') as archive:
+                      archive.writestr('romarr-focused-case-results.json', canonical(payload))
+                  return stream.getvalue()
+          
+              with tempfile.TemporaryDirectory() as directory:
+                  path = pathlib.Path(directory) / 'checkpoint.sqlite3'
+                  checkpoint = InventoryCheckpoint(path, 'private/source-linux')
+                  old = (old_pin[0], 1, 10, 40)
+                  current = (new_pin[0], 2, 10, 40)
+                  if not checkpoint.initialize(old):
+                      raise ValueError('Could not initialize disposable checkpoint')
+                  archive = result_archive()
+          
+                  def verify(pin, content):
+                      return verify_private_source_evidence(
+                          receipt, archive, expected_producer=producer,
+                          expected_digest='sha256:' + hashlib.sha256(archive).hexdigest(),
+                          load_inventory=private_inventory_reader(lambda target: pin, lambda commit: content),
+                          read_checkpoint=checkpoint.read, advance_checkpoint=checkpoint.advance,
+                          now=20, is_descendant=lambda before, after: (before, after) == (old_pin[0], new_pin[0]),
+                      )
+          
+                  verify(new_pin, new_document)
+                  checkpoint = InventoryCheckpoint(path, 'private/source-linux')
+                  if checkpoint.read() != current or checkpoint.advance(old, current):
+                      raise ValueError('Checkpoint persistence or stale-write rejection failed')
+                  for pin, content, reason in (
+                      (old_pin, old_document, 'INVENTORY_ROLLBACK'),
+                      (new_pin, old_document, 'INVENTORY_DIGEST_MISMATCH'),
+                  ):
+                      try:
+                          verify(pin, content)
+                      except PlatformRejected as error:
+                          if str(error) != reason:
+                              raise ValueError('Negative control rejected for wrong reason') from None
+                      else:
+                          raise ValueError('Negative control was accepted')
+                  if checkpoint.read() != current:
+                      raise ValueError('Rejected input changed checkpoint')
+          
+          
+          if __name__ == '__main__':
+              try:
+                  exercise(load_private_inventory())
+              except Exception:
+                  raise SystemExit('BLOCKED: inventory read or disposable acceptance check failed') from None
+              print('PASS: private Python inventory read, disposable persistence, and rollback controls')
+          PYTHON
