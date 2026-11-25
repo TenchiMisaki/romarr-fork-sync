@@ -192,8 +192,16 @@ jobs:
     needs: isolated_source
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions: {}
+    permissions:
+      contents: read
     steps:
+      - name: Read inventory from the workflow revision
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout: inventories/phase1/focused-linux.json
+          sparse-checkout-cone-mode: false
       - name: Download this attempt's private focused report
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
@@ -203,7 +211,6 @@ jobs:
         shell: bash
         env:
           EXPECTED_SOURCE_SHA: 3c9896d2406d331c4f25c8a9f661c711ffe51745
-          EXPECTED_INVENTORY_SHA256: d38c3a6bce1289857259db2d513a5914cf362773f4748de61b84aac8dc367665
         run: |
           python3 -I -S - <<'PYTHON'
           import hashlib
@@ -215,7 +222,29 @@ jobs:
               if not condition:
                   raise ValueError(reason)
 
-          def verify(report):
+          def read_inventory():
+              path = Path(os.environ['GITHUB_WORKSPACE']) / 'inventories/phase1/focused-linux.json'
+              require(path.is_file() and not path.is_symlink(), 'Invalid inventory file')
+              with path.open('rb') as source:
+                  raw = source.read(16385)
+              require(0 < len(raw) <= 16384, 'Invalid inventory size')
+              inventory = json.loads(raw)
+              require(type(inventory) is dict and inventory.keys() ==
+                      {'generation', 'source_sha', 'inventory_sha256', 'case_ids'},
+                      'Invalid inventory shape')
+              require(type(inventory['generation']) is int and inventory['generation'] == 1,
+                      'Unexpected focused inventory generation')
+              require(inventory['source_sha'] == os.environ['EXPECTED_SOURCE_SHA'],
+                      'Inventory source mismatch')
+              nodes = inventory['case_ids']
+              require(type(nodes) is list and len(nodes) == 70 and
+                      all(type(node) is str and node.isascii() and node.isprintable() for node in nodes) and
+                      len(set(nodes)) == 70, 'Invalid inventory test IDs')
+              digest = hashlib.sha256(('\n'.join(nodes) + '\n').encode('ascii')).hexdigest()
+              require(digest == inventory['inventory_sha256'], 'Inventory digest mismatch')
+              return nodes
+
+          def verify(report, expected_nodes):
               expected_identity = {
                   'schema': 'romarr-focused-case-results-v1',
                   'source_sha': os.environ['EXPECTED_SOURCE_SHA'],
@@ -240,9 +269,7 @@ jobs:
                           'Invalid test ID')
                   require(case['outcome'] == 'passed', 'Nonpassing test result')
                   nodes.append(node)
-              digest = hashlib.sha256(('\n'.join(nodes) + '\n').encode('utf-8')).hexdigest()
-              require(digest == os.environ['EXPECTED_INVENTORY_SHA256'],
-                      'Unexpected test inventory')
+              require(nodes == expected_nodes, 'Unexpected test inventory')
 
           directory = Path(os.environ['RUNNER_TEMP']) / 'focused-verifier'
           try:
@@ -255,7 +282,8 @@ jobs:
               report = json.loads(raw)
               canonical = json.dumps(report, sort_keys=True, separators=(',', ':')) + '\n'
               require(raw == canonical.encode('ascii'), 'Noncanonical report')
-              verify(report)
+              expected_nodes = read_inventory()
+              verify(report, expected_nodes)
 
               cases = report['cases']
               controls = (
@@ -265,7 +293,7 @@ jobs:
               )
               for invalid_cases, reason in controls:
                   try:
-                      verify(dict(report, cases=invalid_cases))
+                      verify(dict(report, cases=invalid_cases), expected_nodes)
                   except ValueError as error:
                       require(str(error) == reason, 'Negative control rejected for wrong reason')
                   else:
