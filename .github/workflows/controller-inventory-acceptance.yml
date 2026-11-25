@@ -2,6 +2,11 @@ name: CI Controller private inventory acceptance
 
 on:
   workflow_dispatch:
+    inputs:
+      verify_previous_run:
+        description: Also verify checkpoint recovery from approved producer run 45645409858
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -155,15 +160,27 @@ jobs:
     needs: inventory_acceptance
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    permissions: {}
+    permissions:
+      actions: read
     steps:
       - name: Download checkpoints from this run and attempt
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: controller-checkpoint-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/checkpoint-restore
+      - name: Download checkpoint from the approved previous run
+        if: inputs.verify_previous_run
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: controller-checkpoint-45645409858-1
+          path: ${{ runner.temp }}/previous-checkpoint
+          github-token: ${{ github.token }}
+          repository: TenchiMisaki/romarr-fork-sync
+          run-id: 45645409858
       - name: Reopen current checkpoint and reject older state
         shell: bash
+        env:
+          VERIFY_PREVIOUS_RUN: ${{ inputs.verify_previous_run }}
         run: |
           python3 -I -S - <<'PYTHON'
           import json
@@ -186,20 +203,22 @@ jobs:
                   raise ValueError('Expected exactly one checkpoint')
               return tuple(json.loads(rows[0][0]))
 
-          root = Path(os.environ['RUNNER_TEMP']) / 'checkpoint-restore'
-          current = root / 'current.sqlite3'
-          older = root / 'older.sqlite3'
+          roots = [Path(os.environ['RUNNER_TEMP']) / 'checkpoint-restore']
+          if os.environ['VERIFY_PREVIOUS_RUN'] == 'true':
+              roots.append(Path(os.environ['RUNNER_TEMP']) / 'previous-checkpoint')
           approved = ('e' * 40, 2, 10, 40)
+          stale = ('b21e2a16e4e79b492b490ba094e21561e6c24a24', 1, 10, 40)
           try:
-              if set(root.iterdir()) != {current, older}:
-                  raise ValueError('Unexpected artifact files')
-              if read(current) != approved:
-                  raise ValueError('Current checkpoint does not match independent fixture')
-              if read(older) != ('b21e2a16e4e79b492b490ba094e21561e6c24a24', 1, 10, 40):
-                  raise ValueError('Older negative control does not match fixture')
-              if read(older) == approved:
-                  raise ValueError('Older checkpoint equals the approved checkpoint')
+              for root in roots:
+                  current = root / 'current.sqlite3'
+                  older = root / 'older.sqlite3'
+                  if set(root.iterdir()) != {current, older}:
+                      raise ValueError('Unexpected artifact files')
+                  if read(current) != approved:
+                      raise ValueError('Current checkpoint does not match independent fixture')
+                  if read(older) != stale or stale == approved:
+                      raise ValueError('Older negative control does not match fixture')
+                  print('PASS: restored expected checkpoint and rejected older generation')
           except (OSError, ValueError, TypeError, sqlite3.Error, RecursionError):
               raise SystemExit('BLOCKED: checkpoint restore verification failed') from None
-          print('PASS: current checkpoint restored on fresh runner and older checkpoint rejected')
           PYTHON
