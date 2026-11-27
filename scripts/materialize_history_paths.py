@@ -14,7 +14,10 @@ import shutil
 import subprocess
 import sys
 
-from materialize_history_blobs import SHA, MAX_TOTAL, git_env, run
+if __package__:
+    from .materialize_history_blobs import SHA, MAX_TOTAL, git_env, run
+else:
+    from materialize_history_blobs import SHA, MAX_TOTAL, git_env, run
 
 MAX_ALIASES = 10000
 MAX_COMMITS = 1000
