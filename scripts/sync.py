@@ -5,7 +5,9 @@ import datetime as dt
 import json
 import os
 import re
+import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -121,6 +123,36 @@ def classify(upstream_sha, fork_sha, compare):
     raise SyncBlocked(f"ambiguous compare status ({status}); refusing to sync")
 
 
+def preview_outgoing_history(up, fork):
+    """Fetch the pinned public trees without credentials and inventory the range."""
+    from scripts.collect_source_evidence import git_env
+    from scripts.fast_forward_history_gate import HistoryGateBlocked, inventory
+
+    with tempfile.TemporaryDirectory(prefix="romarr-ff-preview-") as workspace:
+        def git(*args):
+            try:
+                return subprocess.run(
+                    ["git", "-C", workspace, *args], env=git_env(),
+                    input=b"", capture_output=True, timeout=60, check=True,
+                ).stdout.decode("ascii").strip()
+            except (subprocess.SubprocessError, OSError, UnicodeError) as error:
+                raise SyncBlocked("public Git preview unavailable: " + type(error).__name__) from None
+
+        git("init", "--quiet")
+        git("fetch", "--quiet", "--no-tags", f"https://github.com/{UPSTREAM}.git",
+            f"refs/heads/{BRANCH}:refs/preflight/upstream")
+        git("fetch", "--quiet", "--no-tags", f"https://github.com/{FORK}.git",
+            f"refs/heads/{BRANCH}:refs/preflight/fork")
+        if git("rev-parse", "refs/preflight/upstream") != up or git(
+                "rev-parse", "refs/preflight/fork") != fork:
+            raise SyncBlocked("public Git refs differ from pinned API refs")
+        git("checkout", "--quiet", "--detach", up)
+        try:
+            return inventory(workspace, fork, up)
+        except HistoryGateBlocked as error:
+            raise SyncBlocked(str(error)) from None
+
+
 def main():
     print("================ PREFLIGHT CHECK ================", flush=True)
     print(f"Script: scripts/sync.py | Start: {now()}", flush=True)
@@ -140,7 +172,7 @@ def main():
     print(f"Verified: {upstream_info['full_name']} -> {fork_info['full_name']} (fork parent matches)", flush=True)
     up = get_head(UPSTREAM, token)
     fork = get_head(FORK, token)
-    compare_path = f"/repos/{UPSTREAM}/compare/{BRANCH}...TenchiMisaki:{BRANCH}"
+    compare_path = f"/repos/{UPSTREAM}/compare/{up}...TenchiMisaki:{fork}"
     comparison = api("GET", compare_path, token)
     action = classify(up, fork, comparison)
     print(f"Upstream SHA: {up}; fork SHA: {fork}; classification: {action}", flush=True)
@@ -161,7 +193,9 @@ def main():
         print("WARN: verified stable divergence; expected no-write outcome, NOT synchronized; independent status watch remains FAIL", flush=True)
         return
     if os.getenv("SYNC_DRY_RUN", "false").lower() == "true":
-        print("PASS: DRY RUN; eligible for safe fast-forward but no write", flush=True)
+        evidence = preview_outgoing_history(up, fork)
+        print("PASS: DRY RUN; outgoing Git history inventoried; no write", flush=True)
+        print("Read-only history evidence: " + json.dumps(evidence, sort_keys=True), flush=True)
         return
     if os.getenv("SYNC_ENABLED", "false").lower() != "true":
         print("PASS: automatic writes are DISARMED; no write. Set ROMARR_SYNC_ENABLED=true only after dry-run acceptance.", flush=True)

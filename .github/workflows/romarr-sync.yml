@@ -25,9 +25,11 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - name: Verify sync safety and apply when eligible
         env:
           ROMARR_FORK_TOKEN: ${{ secrets.ROMARR_FORK_TOKEN }}
           SYNC_ENABLED: ${{ vars.ROMARR_SYNC_ENABLED }}
           SYNC_DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
-        run: python3 scripts/sync.py
+        run: python3 -m scripts.sync
