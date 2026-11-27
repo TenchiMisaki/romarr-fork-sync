@@ -11,7 +11,7 @@ from scripts.acceptance_receipts import AcceptanceReceiptBlocked, REPOSITORY, SH
 from scripts.branch_rules_readback import BranchRulesBlocked, inspect_effective_main_rules
 from scripts.candidate_artifact_evidence import EXACT_IDENTITIES, _artifact_metadata, collect_candidate_artifact
 from scripts.read_acceptance_receipt import _authenticated_get, _read_github_json, _read_run_and_jobs
-from scripts.read_candidate_artifact import PUBLIC_SOURCES, download_artifact, verify_current_candidate
+from scripts.read_candidate_artifact import PUBLIC_SOURCES, download_artifact, verify_git_and_rest_candidate
 
 MARKER_FILE = "release-candidate-identity.json"
 MARKER_LIMIT = 16 * 1024
@@ -50,7 +50,7 @@ def _read_identity(path, size, digest, run_id, controller_sha):
     return {key: identity[key] for key in EXACT_IDENTITIES}
 
 
-def verify_scheduled_release(run_id, controller_sha, read_json, read_archive, check_current=verify_current_candidate):
+def verify_scheduled_release(run_id, controller_sha, read_json, read_archive, check_current=verify_git_and_rest_candidate):
     if not isinstance(controller_sha, str) or not SHA.fullmatch(controller_sha):
         raise AcceptanceReceiptBlocked("Missing trusted ForkSync controller SHA")
     run, jobs = _read_run_and_jobs(run_id, read_json)

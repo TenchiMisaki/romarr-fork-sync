@@ -2,6 +2,7 @@
 import base64
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import tempfile
 import urllib.request
@@ -9,9 +10,9 @@ import urllib.request
 from scripts.acceptance_receipts import AcceptanceReceiptBlocked
 from scripts.promotion_gate import SHA, PromotionBlocked, assess_promotion
 from scripts.read_acceptance_receipt import _read_github_json
-from scripts.read_candidate_artifact import PUBLIC_SOURCES, verify_current_sources
+from scripts.read_candidate_artifact import PUBLIC_GIT_SOURCES, PUBLIC_SOURCES, verify_public_source_agreement
 
-FORK_URL = "https://github.com/TenchiMisaki/romarr.git"
+FORK_URL = PUBLIC_GIT_SOURCES["fork_sha"]
 TARGET_REF = "refs/heads/main"
 HOOK = """#!/bin/sh
 set -eu
@@ -28,7 +29,7 @@ def _run_git(repo, env, *args):
                           capture_output=True, check=False, timeout=120)
 
 
-def _push_one_ref(repo, destination, candidate, expected_old, upstream, tree, token=None):
+def _push_one_ref(repo, destination, candidate, expected_old, upstream, tree, token=None, ssh=None):
     # Carry no inherited Git config or repository overrides into a write-capable subprocess.
     with tempfile.TemporaryDirectory(prefix="romarr-guarded-push-") as directory:
         work = Path(directory)
@@ -54,6 +55,8 @@ def _push_one_ref(repo, destination, candidate, expected_old, upstream, tree, to
             basic = base64.b64encode(("x-access-token:" + token).encode("ascii")).decode("ascii")
             env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="http.https://github.com/.extraHeader",
                        GIT_CONFIG_VALUE_0="Authorization: Basic " + basic)
+        if ssh is not None:
+            env["GIT_SSH_COMMAND"] = shlex.join(ssh)
         return _run_git(repo, env, "-c", f"core.hooksPath={work}", "-c", "credential.helper=",
                         "-c", "http.followRedirects=false", "push", "--porcelain", "--no-follow-tags",
                         "--recurse-submodules=no", destination, f"{candidate}:{TARGET_REF}")
@@ -96,7 +99,7 @@ def push_verified_fork(repo, manifest, live, acceptance, authorization, token, o
     old, upstream = plan["expected_old_fork_sha"], plan["expected_upstream_sha"]
     candidate, tree = plan["candidate_sha"], plan["candidate_tree_sha"]
     try:
-        verify_current_sources({"fork_sha": old, "upstream_sha": upstream})
+        verify_public_source_agreement({"fork_sha": old, "upstream_sha": upstream})
     except AcceptanceReceiptBlocked as error:
         raise PromotionBlocked(str(error)) from None
     # The hook checks the remote's advertised old tip. Git's receive-pack then
@@ -114,7 +117,7 @@ def push_verified_fork(repo, manifest, live, acceptance, authorization, token, o
         raise PromotionBlocked("Publication not confirmed by independent fork readback; no retry")
     # A successful readback can confirm that the exact result landed despite an interrupted response.
     try:
-        verify_current_sources({"fork_sha": candidate, "upstream_sha": upstream})
+        verify_public_source_agreement({"fork_sha": candidate, "upstream_sha": upstream})
         live_sources = "MATCHED"
     except AcceptanceReceiptBlocked:
         live_sources = "ADVANCED_OR_UNVERIFIED"

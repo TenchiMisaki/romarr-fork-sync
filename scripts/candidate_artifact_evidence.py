@@ -1,6 +1,7 @@
 """Bind a private GitHub Actions archive to required jobs and an exact merge."""
 import datetime as dt
 from hashlib import sha256
+from contextlib import contextmanager, ExitStack
 import re
 import shutil
 import stat
@@ -12,7 +13,7 @@ from pathlib import Path
 from scripts.acceptance_receipts import AcceptanceReceiptBlocked, REPOSITORY, SHA, WORKFLOW_PATH
 from scripts.read_acceptance_receipt import collect_main_candidate_run
 from scripts.release_trial import ReleaseTrialBlocked
-from scripts.verified_git_bundle import MAX_SIZE, inspect_bundle
+from scripts.verified_git_bundle import MAX_SIZE, open_verified_bundle
 
 ARTIFACT = "romarr-v2-verified-source"
 RECEIPT = "romarr-v2-receipt.json"
@@ -85,25 +86,41 @@ def _sha256(source):
 
 
 def _inspect_archive(archive_path, size, digest, expected, release_trial):
-    try:
-        with Path(archive_path).open("rb") as downloaded, tempfile.TemporaryDirectory(prefix="fork-sync-evidence-") as temp:
+    with open_verified_archive(archive_path, size, digest, expected, release_trial) as (_, receipt):
+        if release_trial:
+            return {key: receipt[key] for key in ("release_version_only_eligible", "release_version")}
+        return {}
+
+
+@contextmanager
+def open_verified_archive(archive_path, size, digest, expected, release_trial):
+    """Keep verified Git objects private and available without checking out candidate code."""
+    with ExitStack() as stack:
+        try:
+            downloaded = stack.enter_context(Path(archive_path).open("rb"))
+            temporary = stack.enter_context(tempfile.TemporaryDirectory(prefix="fork-sync-evidence-"))
             downloaded.seek(0, 2)
             if downloaded.tell() != size:
                 raise AcceptanceReceiptBlocked("Downloaded ZIP differs from GitHub artifact size")
             downloaded.seek(0)
             if "sha256:" + _sha256(downloaded) != digest:
                 raise AcceptanceReceiptBlocked("Downloaded ZIP differs from GitHub artifact digest")
-            with zipfile.ZipFile(downloaded) as archive:
-                return _verify_members(archive, Path(temp), expected, release_trial)
-    except AcceptanceReceiptBlocked:
-        raise
-    except ReleaseTrialBlocked as error:
-        raise AcceptanceReceiptBlocked("Outside proposed release trial: " + str(error)) from None
-    except (TypeError, ValueError, OSError, RuntimeError, zipfile.BadZipFile, subprocess.SubprocessError):
-        raise AcceptanceReceiptBlocked("Candidate ZIP or exact Git object verification failed") from None
+            archive = stack.enter_context(zipfile.ZipFile(downloaded))
+            bundle_path, receipt_path = _extract_git_members(archive, Path(temporary))
+            repo, receipt = stack.enter_context(open_verified_bundle(bundle_path, receipt_path, expected, release_trial))
+            with archive.open(SOURCE) as source:
+                if _sha256(source) != receipt.get("archive_sha256"):
+                    raise AcceptanceReceiptBlocked("Source archive digest differs from verified receipt")
+        except AcceptanceReceiptBlocked:
+            raise
+        except ReleaseTrialBlocked as error:
+            raise AcceptanceReceiptBlocked("Outside proposed release trial: " + str(error)) from None
+        except (TypeError, ValueError, OSError, RuntimeError, zipfile.BadZipFile, subprocess.SubprocessError):
+            raise AcceptanceReceiptBlocked("Candidate ZIP or exact Git object verification failed") from None
+        yield repo, receipt
 
 
-def _verify_members(archive, directory, expected, release_trial):
+def _extract_git_members(archive, directory):
     entries = archive.infolist()
     if len(entries) != len(MEMBER_LIMITS) or {e.filename for e in entries} != MEMBER_LIMITS.keys():
         raise AcceptanceReceiptBlocked("Unexpected or duplicate candidate ZIP members")
@@ -116,15 +133,7 @@ def _verify_members(archive, directory, expected, release_trial):
     for member, dest in ((RECEIPT, receipt_path), (BUNDLE, bundle_path)):
         with archive.open(member) as source, dest.open("xb") as output:
             shutil.copyfileobj(source, output)
-    receipt = inspect_bundle(bundle_path, receipt_path, expected=expected, release_trial=release_trial)
-    if not isinstance(receipt.get("archive_sha256"), str):
-        raise AcceptanceReceiptBlocked("Missing source archive checksum")
-    with archive.open(SOURCE) as source:
-        if _sha256(source) != receipt["archive_sha256"]:
-            raise AcceptanceReceiptBlocked("Source archive digest differs from verified receipt")
-    if release_trial:
-        return {key: receipt[key] for key in ("release_version_only_eligible", "release_version")}
-    return {}
+    return bundle_path, receipt_path
 
 
 def collect_candidate_artifact(run_id, expected_controller_sha, expected, read_json, read_archive, *, release_trial=False):
@@ -154,6 +163,7 @@ def collect_candidate_artifact(run_id, expected_controller_sha, expected, read_j
     return {
         **result,
         "artifact_id": artifact_id,
+        "artifact_size": size,
         "artifact_digest": digest,
         "candidate_and_artifacts_independently_verified": True,
         **expected,

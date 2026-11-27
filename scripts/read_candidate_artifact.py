@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 import urllib.error
 import urllib.parse
@@ -18,6 +19,31 @@ PUBLIC_SOURCES = {
     "fork_sha": "https://api.github.com/repos/TenchiMisaki/romarr",
     "upstream_sha": "https://api.github.com/repos/BlizzHacker/romarr",
 }
+PUBLIC_GIT_SOURCES = {
+    "fork_sha": "https://github.com/TenchiMisaki/romarr.git",
+    "upstream_sha": "https://github.com/BlizzHacker/romarr.git",
+}
+
+
+def read_public_git_main(url):
+    """Read the advertised public main tip without inherited Git credentials or config."""
+    if url not in PUBLIC_GIT_SOURCES.values():
+        raise AcceptanceReceiptBlocked("Unexpected public Git repository")
+    try:
+        with tempfile.TemporaryDirectory(prefix="romarr-public-git-") as directory:
+            result = subprocess.run(
+                ["git", "-c", "credential.helper=", "-c", "http.followRedirects=false", "ls-remote",
+                 "--exit-code", "--refs", url, "refs/heads/main"], cwd=directory,
+                env={"PATH": os.defpath, "HOME": directory, "XDG_CONFIG_HOME": directory,
+                     "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull},
+                capture_output=True, text=True, timeout=20, check=False,
+            )
+    except (OSError, subprocess.SubprocessError):
+        raise AcceptanceReceiptBlocked("Public Git ref lookup failed") from None
+    ref = re.fullmatch(r"([0-9a-f]{40})\trefs/heads/main\n", result.stdout)
+    if result.returncode or not ref:
+        raise AcceptanceReceiptBlocked("Public Git main ref could not be verified")
+    return ref[1]
 
 
 def verify_current_sources(expected, read_request=_read_github_json):
@@ -52,6 +78,19 @@ def verify_current_candidate(expected, collect, check_sources=verify_current_sou
     evidence = collect()
     check_sources(expected)
     return {**evidence, "public_rest_refs_matched_before_and_after": True}
+
+
+def verify_public_source_agreement(expected, read_request=_read_github_json, read_git=read_public_git_main):
+    """Require the verified source pair to agree independently over REST and Git."""
+    verify_current_sources(expected, read_request)
+    for key, remote in PUBLIC_GIT_SOURCES.items():
+        if read_git(remote) != expected[key]:
+            raise AcceptanceReceiptBlocked("Public Git and REST tips disagree: " + key)
+
+
+def verify_git_and_rest_candidate(expected, collect):
+    result = verify_current_candidate(expected, collect, verify_public_source_agreement)
+    return {**result, "public_git_rest_refs_matched_before_and_after": True}
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):

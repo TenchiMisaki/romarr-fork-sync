@@ -5,7 +5,7 @@ import tempfile
 import unittest
 
 from scripts.release_trial import ANDROID, BUILD_SCRIPT, WINDOWS, ReleaseTrialBlocked
-from scripts.verified_git_bundle import create_bundle, inspect_bundle
+from scripts.verified_git_bundle import create_bundle, inspect_bundle, open_verified_bundle
 from test_verified_git_bundle import run
 
 
@@ -60,6 +60,15 @@ def build_release_bundle(root, extra_edit=False):
 
 
 class ReleaseTrialTests(unittest.TestCase):
+    def test_verified_publisher_repository_lives_only_inside_context(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bundle, receipt, expected = build_release_bundle(Path(directory))
+            with open_verified_bundle(bundle, receipt, expected=expected, release_trial=True) as (repo, result):
+                self.assertEqual(run(repo, "rev-parse", "--is-bare-repository"), "true")
+                self.assertEqual(run(repo, "rev-parse", "FETCH_HEAD"), expected["candidate_sha"])
+                self.assertFalse(result["promotion_authorized"])
+            self.assertFalse(repo.exists())
+
     def test_exact_release_bump_keeps_fork_customization(self):
         with tempfile.TemporaryDirectory() as directory:
             bundle, receipt, expected = build_release_bundle(Path(directory))

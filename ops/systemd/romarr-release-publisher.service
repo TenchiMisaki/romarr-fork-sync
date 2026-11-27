@@ -1,0 +1,12 @@
+[Unit]
+Description=Check scheduled ROMarr release candidates without GitHub-hosted jobs
+ConditionPathExists=%h/.local/share/romarr-fork-sync/scripts/run_release_publisher.py
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/share/romarr-fork-sync
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+UMask=0077
+NoNewPrivileges=true
+TimeoutStartSec=10min
+ExecStart=/usr/bin/python3 -m scripts.run_release_publisher --local-gh

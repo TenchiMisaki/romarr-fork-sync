@@ -21,7 +21,7 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       !github.event.pull_request.draft
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: ${{ matrix.tool == 'Review' && 50 || 40 }}
     services:
       ollama:
         image: ollama/ollama
@@ -46,7 +46,8 @@ jobs:
           config.model: "ollama/romarr-review-3b"
           config.fallback_models: "[]"
           config.custom_model_max_tokens: "16384"
-          config.ai_timeout: "600"
+          # Chunked review shares a single Ollama slot. Allow queued chunks time to run.
+          config.ai_timeout: ${{ matrix.tool == 'Review' && '2400' || '600' }}
           config.retry_same_model_on_timeout: "false"
           config.duplicate_prompt_examples: "false"
           pr_code_suggestions.parallel_calls: "false"

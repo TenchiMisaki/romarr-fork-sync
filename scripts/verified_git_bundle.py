@@ -6,6 +6,7 @@ imports it into a *bare* throwaway repository; never checks out or executes
 untrusted candidate content, and cannot push.
 """
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -103,7 +104,9 @@ def create_bundle(checkout, receipt_path, output):
     return data
 
 
-def inspect_bundle(bundle, receipt_path, expected=None, release_trial=False):
+@contextmanager
+def open_verified_bundle(bundle, receipt_path, expected=None, release_trial=False):
+    """Keep the exact, checked bare repository available until the caller exits."""
     bundle = Path(bundle).resolve()
     receipt = checked_manifest(receipt_path)
     if expected is not None:
@@ -139,8 +142,13 @@ def inspect_bundle(bundle, receipt_path, expected=None, release_trial=False):
             from scripts.release_trial import assess_release_trial
 
             trial = assess_release_trial(receipt, lambda *args, **options: git(*args, cwd=bare, **options))
-            return {**receipt, **trial}
-    return receipt
+            receipt = {**receipt, **trial}
+        yield bare, receipt
+
+
+def inspect_bundle(bundle, receipt_path, expected=None, release_trial=False):
+    with open_verified_bundle(bundle, receipt_path, expected, release_trial) as (_, receipt):
+        return receipt
 
 
 def main():

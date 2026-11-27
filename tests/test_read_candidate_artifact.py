@@ -9,7 +9,8 @@ from urllib.error import HTTPError
 
 from scripts.acceptance_receipts import AcceptanceReceiptBlocked
 from scripts.read_candidate_artifact import (
-    PUBLIC_SOURCES, download_artifact, verify_current_candidate, verify_current_sources,
+    PUBLIC_GIT_SOURCES, PUBLIC_SOURCES, download_artifact, read_public_git_main,
+    verify_current_candidate, verify_current_sources, verify_public_source_agreement,
 )
 
 
@@ -97,3 +98,22 @@ class CurrentCandidateTests(unittest.TestCase):
         with self.assertRaises(AcceptanceReceiptBlocked):
             verify_current_candidate(self.expected, collect, check)
         collect.assert_not_called()
+
+    def test_git_and_rest_must_agree_on_each_public_tip(self):
+        tips = {remote: self.expected[key] for key, remote in PUBLIC_GIT_SOURCES.items()}
+        verify_public_source_agreement(self.expected, self._read, tips.__getitem__)
+        tips[PUBLIC_GIT_SOURCES["upstream_sha"]] = "c" * 40
+        with self.assertRaisesRegex(AcceptanceReceiptBlocked, "Git and REST tips disagree: upstream_sha"):
+            verify_public_source_agreement(self.expected, self._read, tips.__getitem__)
+
+    def test_git_lookup_has_no_inherited_auth_and_checks_exact_branch(self):
+        remote = PUBLIC_GIT_SOURCES["fork_sha"]
+        with patch("subprocess.run") as git:
+            git.return_value.returncode = 0
+            git.return_value.stdout = self.expected["fork_sha"] + "\trefs/heads/main\n"
+            self.assertEqual(read_public_git_main(remote), self.expected["fork_sha"])
+            self.assertEqual(git.call_args.kwargs["env"]["GIT_TERMINAL_PROMPT"], "0")
+            self.assertNotIn("GH_TOKEN", git.call_args.kwargs["env"])
+            git.return_value.stdout += self.expected["fork_sha"] + "\trefs/heads/main-extra\n"
+            with self.assertRaises(AcceptanceReceiptBlocked):
+                read_public_git_main(remote)
