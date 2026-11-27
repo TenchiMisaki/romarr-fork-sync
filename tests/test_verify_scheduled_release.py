@@ -8,8 +8,9 @@ from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
 from scripts.acceptance_receipts import AcceptanceReceiptBlocked, REPOSITORY
+from scripts.branch_rules_readback import BranchRulesBlocked
 from scripts.candidate_artifact_evidence import EXACT_IDENTITIES
-from scripts.verify_scheduled_release import MARKER_FILE, verify_scheduled_release
+from scripts.verify_scheduled_release import MARKER_FILE, read_destination_rules, verify_scheduled_release
 from test_acceptance_receipts import HEAD
 from test_main_candidate_run import records
 
@@ -65,3 +66,28 @@ class ScheduledReleaseTests(unittest.TestCase):
         result = verify_scheduled_release(self.run_id, HEAD, self.responses.__getitem__, self.read_zip)
         self.assertEqual(result["candidate_status"], "SKIPPED")
         self.read_zip.assert_not_called()
+
+    def test_destination_requires_expected_main_and_effective_rules(self):
+        root = "https://api.github.com/repos/TenchiMisaki/romarr"
+        rules_path = root + "/rules/branches/main?per_page=100"
+        responses = {
+            root: {"full_name": "TenchiMisaki/romarr", "default_branch": "main", "private": False,
+                   "fork": True, "parent": {"full_name": "BlizzHacker/romarr"}},
+            root + "/branches/main": {"name": "main", "protected": True,
+                "commit": {"sha": HEAD}, "protection": {"enabled": False, "required_status_checks": {
+                    "enforcement_level": "off", "contexts": [], "checks": [],
+                }}},
+            rules_path: [{"ruleset_source": "TenchiMisaki/romarr", "ruleset_source_type": "Repository",
+                          "ruleset_id": 27294472, "type": rule} for rule in ("deletion", "non_fast_forward")],
+        }
+
+        def read(request, expected_type=dict):
+            self.assertIsNone(request.get_header("Authorization"))
+            response = responses[request.full_url]
+            self.assertIsInstance(response, expected_type)
+            return response
+
+        self.assertTrue(read_destination_rules(HEAD, read)["effective_fork_branch_rules_match_trial"])
+        responses[rules_path].append({"type": "required_status_checks"})
+        with self.assertRaisesRegex(BranchRulesBlocked, "rule inventory changed"):
+            read_destination_rules(HEAD, read)

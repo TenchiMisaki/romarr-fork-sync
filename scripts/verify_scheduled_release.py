@@ -4,15 +4,27 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import urllib.request
 import zipfile
 
 from scripts.acceptance_receipts import AcceptanceReceiptBlocked, REPOSITORY, SHA, WORKFLOW_PATH
+from scripts.branch_rules_readback import BranchRulesBlocked, inspect_effective_main_rules
 from scripts.candidate_artifact_evidence import EXACT_IDENTITIES, _artifact_metadata, collect_candidate_artifact
-from scripts.read_acceptance_receipt import _authenticated_get, _read_run_and_jobs
-from scripts.read_candidate_artifact import download_artifact, verify_current_candidate
+from scripts.read_acceptance_receipt import _authenticated_get, _read_github_json, _read_run_and_jobs
+from scripts.read_candidate_artifact import PUBLIC_SOURCES, download_artifact, verify_current_candidate
 
 MARKER_FILE = "release-candidate-identity.json"
 MARKER_LIMIT = 16 * 1024
+
+
+def read_destination_rules(fork_sha, read_request=_read_github_json):
+    """Check the destination's public policy without sending the private Actions token."""
+    root = PUBLIC_SOURCES["fork_sha"]
+    headers = {"Accept": "application/vnd.github+json", "Cache-Control": "no-cache"}
+    repo = read_request(urllib.request.Request(root, headers=headers))
+    branch = read_request(urllib.request.Request(root + "/branches/main", headers=headers))
+    rules = read_request(urllib.request.Request(root + "/rules/branches/main?per_page=100", headers=headers), list)
+    return inspect_effective_main_rules(repo, branch, rules, fork_sha)
 
 
 def _read_identity(path, size, digest, run_id, controller_sha):
@@ -76,7 +88,9 @@ def main():
                     artifact_id, size, Path(directory) / f"{artifact_id}.zip", token,
                 ),
             )
-    except AcceptanceReceiptBlocked as error:
+            if result.get("release_version_only_eligible") is True:
+                result.update(read_destination_rules(result["fork_sha"]))
+    except (AcceptanceReceiptBlocked, BranchRulesBlocked) as error:
         raise SystemExit("BLOCKED: " + str(error)) from None
     print(json.dumps(result, sort_keys=True))
 

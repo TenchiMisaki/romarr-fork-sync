@@ -45,7 +45,7 @@ def _authenticated_get(path, token):
     return _read_github_json(_github_get_request(path, token))
 
 
-def _read_github_json(req):
+def _read_github_json(req, expected_type=dict):
     opener = urllib.request.build_opener(_RejectRedirects())
     try:
         with opener.open(req, timeout=20) as response:
@@ -61,8 +61,8 @@ def _read_github_json(req):
         result = json.loads(raw)
     except (ValueError, UnicodeError):
         raise AcceptanceReceiptBlocked("GitHub API response is invalid JSON") from None
-    if not isinstance(result, dict):
-        raise AcceptanceReceiptBlocked("GitHub API response must be an object")
+    if not isinstance(result, expected_type):
+        raise AcceptanceReceiptBlocked("Unexpected GitHub API response shape")
     return result
 
 
