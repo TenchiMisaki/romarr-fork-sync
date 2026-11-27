@@ -12,6 +12,7 @@ REQUIRED_CHECKS = (
     "python_tests", "docker_standard", "docker_browser", "windows_native_exe",
     "artifact_integrity", "review_exact_head",
 )
+AUTOMATED_RELEASE_POLICY = "official-upstream-version-metadata-v1"
 
 
 class PromotionBlocked(ValueError):
@@ -62,9 +63,15 @@ def assess_promotion(manifest, live, acceptance, authorization):
     if not all(
         acceptance.get(check) == "PASS"
         for check in REQUIRED_CHECKS
-        if check != "manual_privacy_review"
+        if check not in ("manual_privacy_review", "review_exact_head")
     ):
         raise PromotionBlocked("One or more mandatory validations are missing")
+    if acceptance.get("review_exact_head") != "PASS" and not (
+        authorization.get("approved_automated_review_policy") == AUTOMATED_RELEASE_POLICY
+        and acceptance.get("release_version_only_eligible") is True
+        and acceptance.get("automated_exact_head_review") == "PASS"
+    ):
+        raise PromotionBlocked("Exact-head review is missing")
     if acceptance.get("manual_privacy_review") != "PASS":
         if authorization.get("automated_upstream_exception_published") is not True:
             raise PromotionBlocked("Human privacy review missing; automation exception not published")

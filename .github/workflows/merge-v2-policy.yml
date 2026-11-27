@@ -818,6 +818,35 @@ jobs:
         with:
           path: ${{ runner.temp }}/romarr-scheduled-acceptance-marker
           key: ${{ needs.scheduled-source-check.outputs.cache_key }}
+      - name: Record exact candidate identity for the read-only consumer
+        env:
+          CANDIDATE_SHA: ${{ needs.candidate.outputs.candidate_sha }}
+          CANDIDATE_TREE_SHA: ${{ needs.candidate.outputs.candidate_tree_sha }}
+          FORK_SHA: ${{ needs.candidate.outputs.fork_sha }}
+          UPSTREAM_SHA: ${{ needs.candidate.outputs.upstream_sha }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          identity = {key.lower(): os.environ[key] for key in (
+              "CANDIDATE_SHA", "CANDIDATE_TREE_SHA", "FORK_SHA", "UPSTREAM_SHA",
+          )}
+          identity.update(run_id=int(os.environ["GITHUB_RUN_ID"]),
+                          attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]),
+                          controller_sha=os.environ["GITHUB_SHA"])
+          path = Path(os.environ["RUNNER_TEMP"]) / "release-candidate-identity.json"
+          with path.open("x", encoding="utf-8") as stream:
+              json.dump(identity, stream)
+          PY
+      - name: Upload exact candidate identity for this run attempt
+        uses: actions/upload-artifact@v4
+        with:
+          name: romarr-release-identity-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-candidate-identity.json
+          if-no-files-found: error
+          retention-days: 3
 
   promotion-preflight:
     name: Verify exact Git object transfer (read-only)

@@ -6,6 +6,7 @@ imports it into a *bare* throwaway repository; never checks out or executes
 untrusted candidate content, and cannot push.
 """
 import argparse
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -14,6 +15,7 @@ import re
 import subprocess
 import sys
 import tempfile
+
 
 SHA = re.compile(r"^[0-9a-f]{40}$")
 MAX_SIZE = 128 * 1024 * 1024
@@ -24,12 +26,12 @@ class BundleBlocked(ValueError):
     pass
 
 
-def git(*args, cwd=None, timeout=60):
-    result = subprocess.run(["git", *args], cwd=cwd, text=True,
+def git(*args, cwd=None, timeout=60, binary=False):
+    result = subprocess.run(["git", *args], cwd=cwd, text=not binary,
                             capture_output=True, timeout=timeout, check=False)
     if result.returncode:
         raise BundleBlocked("Git object verification command failed: " + args[0])
-    return result.stdout.strip()
+    return result.stdout if binary else result.stdout.strip()
 
 
 def checked_manifest(receipt):
@@ -102,7 +104,9 @@ def create_bundle(checkout, receipt_path, output):
     return data
 
 
-def inspect_bundle(bundle, receipt_path, expected=None):
+@contextmanager
+def open_verified_bundle(bundle, receipt_path, expected=None, release_trial=False):
+    """Keep the exact, checked bare repository available until the caller exits."""
     bundle = Path(bundle).resolve()
     receipt = checked_manifest(receipt_path)
     if expected is not None:
@@ -134,7 +138,17 @@ def inspect_bundle(bundle, receipt_path, expected=None):
             raise BundleBlocked("Fetched bundle ref does not match candidate")
         check_commit(bare, receipt)
         git("fsck", "--strict", "--no-reflogs", cwd=bare, timeout=120)
-    return receipt
+        if release_trial:
+            from scripts.release_trial import assess_release_trial
+
+            trial = assess_release_trial(receipt, lambda *args, **options: git(*args, cwd=bare, **options))
+            receipt = {**receipt, **trial}
+        yield bare, receipt
+
+
+def inspect_bundle(bundle, receipt_path, expected=None, release_trial=False):
+    with open_verified_bundle(bundle, receipt_path, expected, release_trial) as (_, receipt):
+        return receipt
 
 
 def main():

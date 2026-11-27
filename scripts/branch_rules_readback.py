@@ -14,6 +14,37 @@ class BranchRulesBlocked(ValueError):
     """Ruleset identity or safety conditions could not be established."""
 
 
+def inspect_effective_main_rules(repo, branch, rules, expected_head):
+    """Check public policy against the narrow trial without asserting write access."""
+    parent = repo.get("parent") if isinstance(repo, dict) else None
+    if (not isinstance(parent, dict) or parent.get("full_name") != "BlizzHacker/romarr"
+            or repo.get("full_name") != REPOSITORY or repo.get("default_branch") != "main"
+            or repo.get("fork") is not True or repo.get("private") is not False):
+        raise BranchRulesBlocked("Public fork identity or parent changed")
+    protection = branch.get("protection") if isinstance(branch, dict) else None
+    commit = branch.get("commit") if isinstance(branch, dict) else None
+    if (not isinstance(protection, dict) or protection.get("enabled") is not False
+            or branch.get("name") != "main" or branch.get("protected") is not True
+            or not isinstance(commit, dict) or commit.get("sha") != expected_head):
+        raise BranchRulesBlocked("Fork main protection summary or expected tip changed")
+    checks = protection.get("required_status_checks")
+    if (not isinstance(checks, dict) or checks.get("enforcement_level") != "off"
+            or checks.get("contexts") != [] or checks.get("checks") != []):
+        raise BranchRulesBlocked("Classic required status checks need review")
+    if not isinstance(rules, list) or len(rules) != len(REQUIRED_RULE_TYPES):
+        raise BranchRulesBlocked("Effective branch rule inventory changed")
+    types = set()
+    for rule in rules:
+        if (not isinstance(rule, dict) or rule.get("ruleset_source") != REPOSITORY
+                or rule.get("ruleset_source_type") != "Repository" or rule.get("ruleset_id") != RULESET_ID
+                or rule.get("type") not in REQUIRED_RULE_TYPES):
+            raise BranchRulesBlocked("Unexpected effective branch protection rule")
+        types.add(rule["type"])
+    if types != REQUIRED_RULE_TYPES:
+        raise BranchRulesBlocked("Expected deletion and non-fast-forward protections are missing")
+    return {"effective_fork_branch_rules_match_trial": True, "ruleset_id": RULESET_ID}
+
+
 def inspect_public_main_ruleset(data, classic_protection_verified=False):
     """Check the exact active no-delete/no-force rules, without a network call."""
     if not isinstance(data, dict):
