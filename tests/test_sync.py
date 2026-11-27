@@ -159,7 +159,9 @@ class PublicationGateTests(unittest.TestCase):
                         ):
                             main()
                         self.assertEqual(request.call_count, 1)
-                        self.assertEqual(request.call_args.args[0], "GET")
+                        self.assertEqual(request.call_args.args[:2], (
+                            "GET", f"/repos/BlizzHacker/romarr/compare/{A}...TenchiMisaki:{B}"
+                        ))
 
     def test_unverified_gate_has_no_enabled_write_bypass(self):
         from unittest import mock
