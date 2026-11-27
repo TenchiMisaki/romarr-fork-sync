@@ -127,6 +127,7 @@ def preview_outgoing_history(up, fork):
     """Fetch the pinned public trees without credentials and inventory the range."""
     from scripts.collect_source_evidence import git_env
     from scripts.fast_forward_history_gate import HistoryGateBlocked, inventory
+    from scripts.scan_fast_forward import scan
 
     with tempfile.TemporaryDirectory(prefix="romarr-ff-preview-") as workspace:
         def git(*args):
@@ -148,9 +149,12 @@ def preview_outgoing_history(up, fork):
             raise SyncBlocked("public Git refs differ from pinned API refs")
         git("checkout", "--quiet", "--detach", up)
         try:
-            return inventory(workspace, fork, up)
-        except HistoryGateBlocked as error:
-            raise SyncBlocked(str(error)) from None
+            evidence = inventory(workspace, fork, up)
+            evidence.update(scan(workspace, fork, up))
+            evidence["content_scanned"] = True
+            return evidence
+        except (HistoryGateBlocked, ValueError, OSError, subprocess.SubprocessError) as error:
+            raise SyncBlocked("trusted fast-forward preview failed: " + type(error).__name__) from None
 
 
 def main():
@@ -194,7 +198,7 @@ def main():
         return
     if os.getenv("SYNC_DRY_RUN", "false").lower() == "true":
         evidence = preview_outgoing_history(up, fork)
-        print("PASS: DRY RUN; outgoing Git history inventoried; no write", flush=True)
+        print("PASS: DRY RUN; outgoing Git history inventoried and secret-scanned; no write", flush=True)
         print("Read-only history evidence: " + json.dumps(evidence, sort_keys=True), flush=True)
         return
     if os.getenv("SYNC_ENABLED", "false").lower() != "true":
