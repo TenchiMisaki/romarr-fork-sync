@@ -13,6 +13,7 @@ on:
       - scripts/merge_policy.py
       - scripts/validate_candidate.py
       - tests/test_validate_candidate.py
+      - tests/test_candidate_identity_workflow.py
       - scripts/reconciliation_candidate.py
       - tests/test_reconciliation_candidate.py
       - tests/test_merge_policy.py
@@ -272,10 +273,19 @@ jobs:
           import json, os, re
           with open(os.environ["RUNNER_TEMP"] + "/romarr-v2-manifest.json", encoding="utf-8") as stream:
               manifest = json.load(stream)
-          if manifest.get("disposition") != "merge-candidate":
-              raise SystemExit("BLOCKED: staging requires exact two-parent merge candidate")
           if manifest.get("remote_write") is not False or manifest.get("promotion_authorized") is not False:
               raise SystemExit("BLOCKED: prepared source claims publication authority")
+          disposition = manifest.get("disposition")
+          if disposition in ("ahead-noop", "identical"):
+              if (not manifest.get("source_rechecked_at")
+                      or manifest["candidate_sha"] != manifest["fork_sha"]
+                      or manifest["merge_base_sha"] != manifest["upstream_sha"]
+                      or (manifest["fork_sha"] == manifest["upstream_sha"]) != (disposition == "identical")):
+                  raise SystemExit("BLOCKED: inconsistent verified no-op evidence")
+              print("NO-OP: fresh source verification found the fork already contains upstream")
+              raise SystemExit(0)
+          if disposition != "merge-candidate":
+              raise SystemExit("BLOCKED: staging requires exact two-parent merge candidate")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               for key in ("candidate_sha", "candidate_tree_sha", "fork_sha", "upstream_sha"):
                   sha = manifest.get(key)
@@ -284,6 +294,7 @@ jobs:
                   out.write(key + "=" + sha + "\n")
           PY
       - name: Bind trusted scanner rules and reject candidate-controlled suppressions
+        if: ${{ steps.pin.outputs.candidate_sha != '' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -301,6 +312,7 @@ jobs:
           : > "$RUNNER_TEMP/romarr-v2-scanner-trusted/.gitleaksignore"
           chmod 0444 "$RUNNER_TEMP/romarr-v2-scanner-trusted/config.toml" "$RUNNER_TEMP/romarr-v2-scanner-trusted/.gitleaksignore"
       - name: Prove pinned trusted scanner catches a deleted, diff-suppressed synthetic token
+        if: ${{ steps.pin.outputs.candidate_sha != '' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -442,6 +454,7 @@ jobs:
           fi
           echo 'PASS: trusted path-aware gate rejected deleted historical Terraform password'
       - name: Scan candidate tree and classify exact known public test vectors
+        if: ${{ steps.pin.outputs.candidate_sha != '' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -462,6 +475,7 @@ jobs:
             --report "$RUNNER_TEMP/romarr-v2-scanner-private/findings.json" \
             --scanner-exit "$scan_exit"
       - name: Scan all newly reachable historical Git blobs including deleted files
+        if: ${{ steps.pin.outputs.candidate_sha != '' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -528,6 +542,7 @@ jobs:
             --inventory "$PRIVATE/paths.json" \
             --report "$PRIVATE/path-findings.json" --scanner-exit "$path_exit"
       - name: Run candidate Python tests without controller checkout or credentials
+        if: ${{ steps.pin.outputs.candidate_sha != '' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -561,6 +576,7 @@ jobs:
             --deselect=tests/test_update_check_status.py::test_in_flight_manual_check_returns_busy_without_second_request
           echo 'PASS: complete tested source isolated; no host source writes'
       - name: Recheck exact tested tree and package read-only source
+        if: ${{ steps.pin.outputs.candidate_sha != '' }}
         run: >-
           python3 scripts/package_candidate.py
           --source "$RUNNER_TEMP/romarr-v2-candidate"
@@ -568,12 +584,14 @@ jobs:
           --bundle "$RUNNER_TEMP/romarr-v2-source.tar"
           --receipt "$RUNNER_TEMP/romarr-v2-receipt.json"
       - name: Package exact Git merge object without a write credential
+        if: ${{ steps.pin.outputs.candidate_sha != '' }}
         run: >-
           python3 scripts/verified_git_bundle.py package
           --source "$RUNNER_TEMP/romarr-v2-candidate"
           --receipt "$RUNNER_TEMP/romarr-v2-receipt.json"
           --bundle "$RUNNER_TEMP/romarr-v2-candidate.bundle"
       - name: Package trusted controller verifiers for checkout-free consumers
+        if: ${{ steps.pin.outputs.candidate_sha != '' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -581,6 +599,7 @@ jobs:
           cp "$GITHUB_WORKSPACE/scripts/verify_candidate_artifact.py" "$RUNNER_TEMP/romarr-v2-trusted/verify_candidate_artifact.py"
           cp "$GITHUB_WORKSPACE/scripts/verified_git_bundle.py" "$RUNNER_TEMP/romarr-v2-trusted/verified_git_bundle.py"
       - name: Upload verified source only after scanner and tests passed
+        if: ${{ steps.pin.outputs.candidate_sha != '' }}
         uses: actions/upload-artifact@v4
         with:
           name: romarr-v2-verified-source
@@ -601,6 +620,7 @@ jobs:
 
   docker-smoke:
     needs: [policy, candidate]
+    if: ${{ needs.candidate.outputs.candidate_sha != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     permissions: {}
@@ -677,6 +697,7 @@ jobs:
 
   windows-native:
     needs: [policy, candidate]
+    if: ${{ needs.candidate.outputs.candidate_sha != '' }}
     runs-on: windows-latest
     cache-mode: none
     timeout-minutes: 55
@@ -801,7 +822,7 @@ jobs:
   promotion-preflight:
     name: Verify exact Git object transfer (read-only)
     needs: [policy, candidate, docker-smoke, windows-native]
-    if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && needs.candidate.outputs.candidate_sha != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions: {}
