@@ -221,6 +221,9 @@ jobs:
           persist-credentials: false
       - name: Validate v2 classification without network or writes
         run: python3 -m unittest discover -s tests -p 'test_*.py' -v
+      - name: Verify fast-forward secret scanner with isolated Git fixtures
+        if: ${{ github.event_name == 'pull_request' }}
+        run: python3 -m ci.verify_fast_forward_scan
       - name: Report validation scope without mistaking skipped jobs for acceptance
         env:
           PR_DRAFT: ${{ github.event.pull_request.draft }}
