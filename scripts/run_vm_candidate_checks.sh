@@ -106,12 +106,31 @@ python3 scripts/materialize_history_paths.py --source "$source" --base "$base" -
 status=0
 scan "$work/history-paths" paths || status=$?
 python3 scripts/verify_history_scan.py --inventory "$record/paths-inventory.json" --report "$record/paths.json" --scanner-exit "$status"
-printf '%s\n' 'COPY requirements.txt /tmp/romarr-requirements.txt' 'RUN python -m pip install --no-cache-dir -r /tmp/romarr-requirements.txt' >> "$work/inputs/Dockerfile.candidate-tests"
+# Extend the trusted VM image only. The source checkout is mounted later,
+# with no network or credentials. Archive fixtures and the RAR tool are pinned.
+cat >> "$work/inputs/Dockerfile.candidate-tests" <<'DOCKERFILE'
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright ROMARR_ARCHIVE_ORG_PLUGIN_SOURCE=/opt/archive-org-proof
+ADD --checksum=sha256:2b539cf067b2ad48e1baa5093dbaa8818b73542d1222a0ffde9dc5f2922ea62e https://github.com/ip7z/7zip/releases/download/26.06/7z2606-linux-x64.tar.xz /tmp/7zip.tar.xz
+ADD --checksum=sha256:790a27e3b32fbd187b0281a1f59c4761c7ece153f9fe07b85a68e8e1eb7e01ad https://github.com/BlizzHacker/rom-hub-archive-org/archive/3b49c1c67ccedfc5f072c19e3dd4990fec0b0d5f.tar.gz /tmp/archive-org-proof.tar.gz
+COPY requirements.txt /tmp/romarr-requirements.txt
+RUN tar -xOf /tmp/7zip.tar.xz 7zz > /usr/local/bin/7zz \
+    && chmod 0755 /usr/local/bin/7zz \
+    && mkdir /opt/archive-org-proof \
+    && tar --no-same-owner --strip-components=1 -xzf /tmp/archive-org-proof.tar.gz -C /opt/archive-org-proof \
+    && python -m pip install --no-cache-dir -r /tmp/romarr-requirements.txt 'playwright==1.62.0' \
+    && python -m playwright install --with-deps chromium \
+    && rm -rf /var/lib/apt/lists/* /tmp/7zip.tar.xz /tmp/archive-org-proof.tar.gz
+DOCKERFILE
 docker build --progress=plain --iidfile "$work/image.id" -f "$work/inputs/Dockerfile.candidate-tests" "$work/inputs" > "$record/build.log" 2>&1
 docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges --read-only \
-    --tmpfs /tmp:rw,exec,nosuid,nodev,size=4g --tmpfs /root:rw,nosuid,nodev,size=128m \
+    --shm-size=256m --tmpfs /tmp:rw,exec,nosuid,nodev,size=4g --tmpfs /root:rw,nosuid,nodev,size=128m \
     --mount "type=bind,source=$source,target=/source,readonly" "$(cat "$work/image.id")" \
     python -m pytest tests/ -q -rfEs --no-fold-skipped > "$record/pytest.log" 2>&1
+# A green pytest exit is insufficient when a required test lacked its fixture.
+if grep -E '^SKIPPED .*([Rr][Aa][Rr] support is not installed|no browser here:|Set ROMARR_ARCHIVE_ORG_PLUGIN_SOURCE|test_the_unauthenticated_health_response_is_one_bit)' "$record/pytest.log"; then
+    printf '%s\n' 'BLOCKED: required archive, browser, plugin, or health coverage was skipped.' >&2
+    exit 1
+fi
 tail -n 5 "$record/pytest.log"
 (
     git -C "$source" diff --quiet "$fork" HEAD -- Dockerfile Dockerfile.browser .dockerignore
