@@ -21,6 +21,7 @@ from scripts.verify_scheduled_release import read_destination_rules
 from scripts.verified_git_bundle import MAX_SIZE, SHA, digest_file
 
 from scripts.windows_candidate_gate import verify_or_start_windows
+from scripts.nas_candidate_gate import packaging_changed, verify_or_start_nas
 
 CONTROLLER = "afd97954356fc6f6e10b5eba819f4c37b9556aac"
 CANDIDATE_REF = "refs/heads/romarr-local-candidate"
@@ -67,9 +68,18 @@ def publish_local_candidate(work, repo, receipt, evidence, state, credential, wi
     windows = {}
     if windows_gate:
         checked = verify_or_start_windows(work, repo, receipt, state, ssh)
+        nas = {}
+        if packaging_changed(repo, work, receipt):
+            nas_result = verify_or_start_nas(work, repo, receipt, state, ssh)
+            if nas_result is None:
+                nas = {"nas_candidate": "pending"}
+            else:
+                nas = {"nas_candidate": "verified", "nas_run_id": nas_result["run_id"]}
         if checked is None:
-            return {"publication": "waiting-for-windows-candidate", "windows_native": "pending"}
-        windows = {"windows_native": "verified", "windows_run_id": checked["run_id"]}
+            return {"publication": "waiting-for-windows-candidate", "windows_native": "pending", **nas}
+        windows = {"windows_native": "verified", "windows_run_id": checked["run_id"], **nas}
+        if nas.get("nas_candidate") == "pending":
+            return {"publication": "waiting-for-nas-candidate", **windows}
         verify_public_source_agreement(receipt)
         read_destination_rules(receipt["fork_sha"])
     old, upstream = receipt["fork_sha"], receipt["upstream_sha"]

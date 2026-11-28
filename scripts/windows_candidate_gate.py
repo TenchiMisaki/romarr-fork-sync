@@ -60,10 +60,10 @@ def _git(repo, home, *args, extra=None):
     return result.stdout.strip()
 
 
-def _stage(repo, work, candidate, fork, ssh):
+def _stage(repo, work, candidate, fork, ssh, *, prefix="romarr-windows-candidate", label="Windows"):
     # Publish candidate reachability through a carrier whose tree is already on
     # fork main. A push never loads workflow files from the unreviewed tree.
-    ref = f"refs/heads/romarr-windows-candidate/{candidate}"
+    ref = f"refs/heads/{prefix}/{candidate}"
     base_tree = _git(repo, work, "rev-parse", f"{fork}^{{tree}}")
     identity = {"GIT_AUTHOR_NAME": "ROMarr Windows Candidate",
                 "GIT_AUTHOR_EMAIL": "reconciliation@users.noreply.github.com",
@@ -72,7 +72,7 @@ def _stage(repo, work, candidate, fork, ssh):
                 "GIT_AUTHOR_DATE": "2000-01-01T00:00:00Z",
                 "GIT_COMMITTER_DATE": "2000-01-01T00:00:00Z"}
     carrier = _git(repo, work, "commit-tree", base_tree, "-p", fork, "-p", candidate,
-                   "-m", f"Stage published-source candidate {candidate} for Windows validation",
+                   "-m", f"Stage published-source candidate {candidate} for {label} validation",
                    extra=identity)
     if not SHA.fullmatch(carrier):
         raise WindowsCandidateBlocked("Windows candidate carrier could not be verified")
@@ -82,7 +82,7 @@ def _stage(repo, work, candidate, fork, ssh):
         return carrier
     if seen:
         raise WindowsCandidateBlocked("Candidate staging ref already points elsewhere")
-    hooks = work / "windows-stage-hooks"
+    hooks = work / f"{prefix}-stage-hooks"
     hooks.mkdir(mode=0o700)
     hook = hooks / "pre-push"
     hook.write_text(HOOK, encoding="ascii")
@@ -125,26 +125,34 @@ def _save_record(path, record):
 
 
 def verify_or_start_windows(work, repo, receipt, state, ssh, *, request=_github, stage=_stage):
+    return verify_or_start_candidate(work, repo, receipt, state, ssh,
+        workflow_base=WORKFLOW_BASE, workflows_tree=WORKFLOWS_TREE,
+        workflow="windows.yml", prefix="romarr-windows-candidate", label="Windows",
+        verify=verify_windows_candidate, request=request, stage=stage)
+
+
+def verify_or_start_candidate(work, repo, receipt, state, ssh, *, workflow_base, workflows_tree,
+                              workflow, prefix, label, verify, request=_github, stage=_stage):
     """Stage a candidate once, then verify the Windows run for its carrier."""
     candidate, fork = receipt["candidate_sha"], receipt["fork_sha"]
     if not SHA.fullmatch(candidate) or not SHA.fullmatch(fork):
         raise WindowsCandidateBlocked("Invalid Windows staging commit identity")
-    _git(repo, work, "merge-base", "--is-ancestor", WORKFLOW_BASE, fork)
-    if _git(repo, work, "rev-parse", f"{WORKFLOW_BASE}:.github/workflows") != WORKFLOWS_TREE:
+    _git(repo, work, "merge-base", "--is-ancestor", workflow_base, fork)
+    if _git(repo, work, "rev-parse", f"{workflow_base}:.github/workflows") != workflows_tree:
         raise WindowsCandidateBlocked("Pinned public staging workflow tree failed verification")
-    lock = state / f"windows-push-{candidate}.lock"
-    path = state / f"windows-push-{candidate}.json"
+    lock = state / f"{label.lower()}-push-{candidate}.lock"
+    path = state / f"{label.lower()}-push-{candidate}.json"
     with os.fdopen(_private_open(lock, os.O_WRONLY | os.O_CREAT), "w") as lock_file:
         try:
             fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return None
-        expected = {"candidate_sha": candidate, "workflow_sha": WORKFLOW_BASE, "run_attempt": ATTEMPT}
+        expected = {"candidate_sha": candidate, "workflow_sha": workflow_base, "run_attempt": ATTEMPT}
         context = {**expected, "fork_sha": fork, "upstream_sha": receipt["upstream_sha"]}
         if not path.exists():
             # An intent survives a crash or ambiguous response. Never repeat a write.
             _save_record(path, context)
-            carrier = stage(repo, work, candidate, WORKFLOW_BASE, ssh)
+            carrier = stage(repo, work, candidate, workflow_base, ssh, prefix=prefix, label=label)
             if not isinstance(carrier, str) or not SHA.fullmatch(carrier):
                 raise WindowsCandidateBlocked("Candidate carrier was not confirmed")
             _save_record(path, {**context, "carrier_sha": carrier})
@@ -155,7 +163,7 @@ def verify_or_start_windows(work, repo, receipt, state, ssh, *, request=_github,
         if (not isinstance(carrier, str) or not SHA.fullmatch(carrier)
                 or record != {**context, "carrier_sha": carrier}):
             raise WindowsCandidateBlocked("Candidate staging is unconfirmed or stale; reconcile before retry")
-        response = request(f"/actions/workflows/windows.yml/runs?event=push&head_sha={carrier}&per_page=100")
+        response = request(f"/actions/workflows/{workflow}/runs?event=push&head_sha={carrier}&per_page=100")
         runs = response.get("workflow_runs") if isinstance(response, dict) else None
         if not isinstance(runs, list) or response.get("total_count") != len(runs):
             raise WindowsCandidateBlocked("Incomplete Windows workflow run inventory")
@@ -170,4 +178,4 @@ def verify_or_start_windows(work, repo, receipt, state, ssh, *, request=_github,
         if run.get("status") in {"queued", "in_progress", "pending", "waiting", "requested"}:
             return None
         jobs = request(f"/actions/runs/{run_id}/attempts/{ATTEMPT}/jobs?per_page=100")
-        return verify_windows_candidate(run, jobs, run_id=run_id, carrier_sha=carrier, **expected)
+        return verify(run, jobs, run_id=run_id, carrier_sha=carrier, **expected)
