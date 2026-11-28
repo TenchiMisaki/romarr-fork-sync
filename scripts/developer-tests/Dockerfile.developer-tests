@@ -1,0 +1,29 @@
+# Trusted controller-owned test image: build from an EMPTY context, not ROMarr source.
+# Source code is supplied later as a read-only mount to a credential-free container.
+FROM node:24-bookworm-slim AS node-runtime
+FROM python:3.13.18-bookworm
+COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libarchive-tools p7zip-full unar && \
+    rm -rf /var/lib/apt/lists/*
+RUN python -m pip install --no-cache-dir \
+    pytest "mcp==1.30.0" \
+    "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/2936ffa8861b7768d7888670587ba6e15c8c3929.tar.gz"
+COPY pytest_git_shape_adapter.py /opt/romarr-ci/pytest_git_shape_adapter.py
+ENV PYTHONPATH=/opt/romarr-ci:/source PYTHONDONTWRITEBYTECODE=1 PYTEST_ADDOPTS="-p pytest_git_shape_adapter -p no:cacheprovider"
+WORKDIR /source
+
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/playwright ROMARR_ARCHIVE_ORG_PLUGIN_SOURCE=/opt/archive-org-proof
+ADD --checksum=sha256:2b539cf067b2ad48e1baa5093dbaa8818b73542d1222a0ffde9dc5f2922ea62e https://github.com/ip7z/7zip/releases/download/26.06/7z2606-linux-x64.tar.xz /tmp/7zip.tar.xz
+ADD --checksum=sha256:790a27e3b32fbd187b0281a1f59c4761c7ece153f9fe07b85a68e8e1eb7e01ad https://github.com/BlizzHacker/rom-hub-archive-org/archive/3b49c1c67ccedfc5f072c19e3dd4990fec0b0d5f.tar.gz /tmp/archive-org-proof.tar.gz
+COPY requirements.txt /tmp/romarr-requirements.txt
+RUN tar -xOf /tmp/7zip.tar.xz 7zz > /usr/local/bin/7zz \
+    && chmod 0755 /usr/local/bin/7zz \
+    && mkdir /opt/archive-org-proof \
+    && tar --no-same-owner --strip-components=1 -xzf /tmp/archive-org-proof.tar.gz -C /opt/archive-org-proof \
+    && python -m pip install --no-cache-dir -r /tmp/romarr-requirements.txt 'playwright==1.62.0' \
+    && python -m playwright install --with-deps chromium \
+    && rm -rf /var/lib/apt/lists/* /tmp/7zip.tar.xz /tmp/archive-org-proof.tar.gz
+ARG ROM_HUB_REV
+RUN python -m pip install --no-cache-dir --force-reinstall --no-deps "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/${ROM_HUB_REV}.tar.gz" && python -m pip check \
+    && python -c 'import sys; from importlib.metadata import distribution; assert sys.argv[1] in distribution("rom-hub").read_text("direct_url.json")' "$ROM_HUB_REV"

@@ -1,0 +1,100 @@
+#!/bin/bash
+set -euo pipefail
+usage() {
+    printf '%s\n' 'Usage: romarr-dev-test <fork|upstream|absolute-local-repo> <40-character-commit> <ui-chat|rom-hub|packaging>'
+}
+if [[ "${1-}" == --help && "$#" == 1 ]]; then usage; exit 0; fi
+if [[ "$#" != 3 || ! "$2" =~ ^[0-9a-f]{40}$ ]]; then usage >&2; exit 2; fi
+
+case "$3" in
+    ui-chat) tests=(tests/test_chat_agent.py tests/test_ui_readability.py) ;;
+    rom-hub) tests=(tests/test_hub_acquisition.py tests/test_issues_107_112.py) ;;
+    packaging) tests=(tests/test_packaging.py tests/test_nas_packaging.py tests/test_installer.py) ;;
+    *) usage >&2; exit 2 ;;
+esac
+
+umask 077
+START_EPOCH="$(date +%s)"
+printf '\033[2J\033[3J\033[H'
+printf '%s\n' '================ PREFLIGHT CHECK ================' 'ROMarr focused developer tests | pve-office VM999 tenchi-dev'
+hostname
+id -un
+ip -brief -4 addr show dev eth0
+date -Iseconds
+test "$(hostname):$(id -un):$(id -u)" = tenchi-dev:chatgpt-dev:1001
+test "$HOME" = /home/chatgpt-dev
+ip -4 -o addr show dev eth0 | grep -E '192\.168\.245\.86/24' >/dev/null
+docker info --format '{{json .SecurityOptions}}' | grep -F 'name=rootless' >/dev/null
+
+case "$1" in
+    fork) repository=https://github.com/TenchiMisaki/romarr.git ;;
+    upstream) repository=https://github.com/BlizzHacker/romarr.git ;;
+    /*)
+        repository="$(realpath -e -- "$1")"
+        case "$repository/" in "$HOME/development/"*) ;; *) echo 'Local checkout must be under ~/development.' >&2; exit 2 ;; esac
+        test "$(git -C "$repository" rev-parse --show-toplevel)" = "$repository"
+        ;;
+    *) usage >&2; exit 2 ;;
+esac
+
+record="$(mktemp -d "$HOME/development/test-results/romarr-dev-$3.XXXXXXXX")"
+work="$(mktemp -d "$HOME/development/tmp/romarr-dev.XXXXXXXX")"
+finish() {
+    status=$?
+    rm -rf -- "$work" || status=1
+    END_EPOCH="$(date +%s)"
+    printf 'exit=%s\nfinished=%s\n' "$status" "$(date -Iseconds)" > "$record/result"
+    printf '%s\n' '================ DIAGNOSTIC FINISH ================'
+    date -Iseconds
+    printf 'Elapsed seconds: %s | evidence: %s\n' "$((END_EPOCH - START_EPOCH))" "$record"
+    exit "$status"
+}
+trap finish EXIT
+printf 'Area: %s | expected commit: %s | evidence: %s\n' "$3" "$2" "$record"
+printf 'source=%s\ncommit=%s\narea=%s\nstarted=%s\n' "$repository" "$2" "$3" "$(date -Iseconds)" > "$record/identity"
+mkdir "$work/git-home" "$work/inputs"
+(
+    export HOME="$work/git-home" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
+    git init -q "$work/source"
+    git -C "$work/source" -c credential.helper= fetch --quiet --depth 1 --no-tags "$repository" "$2"
+    git -C "$work/source" -c core.hooksPath=/dev/null checkout --quiet --detach FETCH_HEAD
+    test "$(git -C "$work/source" rev-parse HEAD)" = "$2"
+) > "$record/checkout.log" 2>&1 || { tail -n 8 "$record/checkout.log"; exit 1; }
+git -C "$work/source" rev-parse 'HEAD^{tree}' >> "$record/identity"
+for test_file in "${tests[@]}"; do
+    if ! git -C "$work/source" cat-file -e "HEAD:$test_file"; then
+        printf 'Required test file missing from %s: %s\n' "$2" "$test_file" >&2
+        exit 1
+    fi
+done
+
+# Match the historical source's own core dependency, never the active fork's pin.
+mapfile -t pins < <(git -C "$work/source" show HEAD:.github/workflows/docker.yml |
+    sed -nE 's|^ +pip install "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/([0-9a-f]{40})\.tar\.gz"$|\1|p' | sort -u)
+if [[ "${#pins[@]}" != 1 ]]; then
+    echo 'Expected exactly one reviewed ROM Hub commit pin in the source Docker workflow.' >&2
+    exit 1
+fi
+printf 'rom_hub=%s\n' "${pins[0]}" >> "$record/identity"
+git -C "$work/source" show HEAD:requirements.txt > "$work/inputs/requirements.txt"
+sha256sum "$work/inputs/requirements.txt" | cut -d ' ' -f1 > "$record/requirements.sha256"
+# The isolated trusted image inputs ship beside this script.
+script_dir="$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")"
+install -m 0600 "$script_dir/Dockerfile.developer-tests" "$work/inputs/Dockerfile"
+install -m 0600 "$script_dir/pytest_git_shape_adapter.py" "$work/inputs/pytest_git_shape_adapter.py"
+docker build --progress=plain --build-arg "ROM_HUB_REV=${pins[0]}" --iidfile "$work/image" "$work/inputs" > "$record/build.log" 2>&1 ||
+    { tail -n 20 "$record/build.log"; exit 1; }
+cat "$work/image" > "$record/image"
+
+status=0
+docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges --read-only --shm-size=256m \
+    --tmpfs /tmp:rw,exec,nosuid,nodev,size=4g --tmpfs /root:rw,nosuid,nodev,size=128m \
+    --mount "type=bind,source=$work/source,target=/source,readonly" \
+    --mount "type=bind,source=$record,target=/report" "$(cat "$work/image")" \
+    python -m pytest -q -rfEs --no-fold-skipped --junitxml=/report/pytest.xml "${tests[@]}" > "$record/pytest.log" 2>&1 || status=$?
+tail -n 12 "$record/pytest.log"
+test "$status" = 0 || exit "$status"
+if grep -q '^SKIPPED ' "$record/pytest.log"; then
+    echo 'Focused tests skipped cases. Review the test report.' >&2
+    exit 1
+fi
