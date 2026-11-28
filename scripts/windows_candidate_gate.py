@@ -15,8 +15,8 @@ from scripts.windows_candidate_receipt import SHA, WindowsCandidateBlocked, veri
 API = "https://api.github.com/repos/TenchiMisaki/romarr"
 DESTINATION = "ssh://git@ssh.github.com:443/TenchiMisaki/romarr.git"
 PUBLIC_GIT = "https://github.com/TenchiMisaki/romarr.git"
-WORKFLOW_BASE = "c75b9931f01096cef90a35a49564b50cbde2cb83"
-WORKFLOWS_TREE = "be209b2296923f188151d4afeacc19e4edfe2848"
+WORKFLOW_BASE = "8c00f36ea22ba5e2479954f5bd410fb9600a4f55"
+WORKFLOWS_TREE = "c86e1fda6f8e1341e5c823a45ecb42d69f4287f6"
 ATTEMPT = 1
 HOOK = """#!/bin/sh
 set -eu
@@ -63,7 +63,7 @@ def _git(repo, home, *args, extra=None):
 def _stage(repo, work, candidate, fork, ssh, *, prefix="romarr-windows-candidate", label="Windows"):
     # Publish candidate reachability through a carrier whose tree is already on
     # fork main. A push never loads workflow files from the unreviewed tree.
-    ref = f"refs/heads/{prefix}/{candidate}"
+    ref = f"refs/tags/{prefix}/{candidate}"
     base_tree = _git(repo, work, "rev-parse", f"{fork}^{{tree}}")
     identity = {"GIT_AUTHOR_NAME": "ROMarr Windows Candidate",
                 "GIT_AUTHOR_EMAIL": "reconciliation@users.noreply.github.com",
@@ -140,8 +140,8 @@ def verify_or_start_candidate(work, repo, receipt, state, ssh, *, workflow_base,
     _git(repo, work, "merge-base", "--is-ancestor", workflow_base, fork)
     if _git(repo, work, "rev-parse", f"{workflow_base}:.github/workflows") != workflows_tree:
         raise WindowsCandidateBlocked("Pinned public staging workflow tree failed verification")
-    lock = state / f"{label.lower()}-push-{candidate}.lock"
-    path = state / f"{label.lower()}-push-{candidate}.json"
+    lock = state / f"{label.lower()}-tag-{candidate}.lock"
+    path = state / f"{label.lower()}-tag-{candidate}.json"
     with os.fdopen(_private_open(lock, os.O_WRONLY | os.O_CREAT), "w") as lock_file:
         try:
             fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -163,6 +163,10 @@ def verify_or_start_candidate(work, repo, receipt, state, ssh, *, workflow_base,
         if (not isinstance(carrier, str) or not SHA.fullmatch(carrier)
                 or record != {**context, "carrier_sha": carrier}):
             raise WindowsCandidateBlocked("Candidate staging is unconfirmed or stale; reconcile before retry")
+        ref = f"refs/tags/{prefix}/{candidate}"
+        observed = _git(repo, work, "-c", "credential.helper=", "ls-remote", "--refs", PUBLIC_GIT, ref)
+        if observed != f"{carrier}\t{ref}":
+            raise WindowsCandidateBlocked("Candidate validation tag is missing or changed")
         response = request(f"/actions/workflows/{workflow}/runs?event=push&head_sha={carrier}&per_page=100")
         runs = response.get("workflow_runs") if isinstance(response, dict) else None
         if not isinstance(runs, list) or response.get("total_count") != len(runs):

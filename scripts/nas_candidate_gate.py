@@ -3,8 +3,8 @@
 from scripts.windows_candidate_gate import _git, verify_or_start_candidate
 from scripts.windows_candidate_receipt import SHA, WindowsCandidateBlocked, _matches_integer, _named_items, _repo_matches
 
-BASE = "f7b2bf22a2c47988f43d613ba8fa9bdaef90bbc2"
-TREE = "6cb8e719f30cacf5089e33dd744dd0b3a62e9ce2"
+BASE = "8c00f36ea22ba5e2479954f5bd410fb9600a4f55"
+TREE = "c86e1fda6f8e1341e5c823a45ecb42d69f4287f6"
 WORKFLOW = "nas-candidate.yml"
 WORKFLOW_ID = 433328415
 PREFIX = "romarr-nas-candidate"
