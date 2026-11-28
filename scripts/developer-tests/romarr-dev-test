@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 usage() {
-    printf '%s\n' 'Usage: romarr-dev-test <fork|upstream|absolute-local-repo> <40-character-commit> <ui-chat|rom-hub|packaging>'
+    printf '%s\n' 'Usage: romarr-dev-test <fork|upstream|absolute-local-repo> <40-character-commit> <ui-chat|rom-hub|packaging|playnite>'
 }
 if [[ "${1-}" == --help && "$#" == 1 ]]; then usage; exit 0; fi
 if [[ "$#" != 3 || ! "$2" =~ ^[0-9a-f]{40}$ ]]; then usage >&2; exit 2; fi
@@ -9,6 +9,7 @@ if [[ "$#" != 3 || ! "$2" =~ ^[0-9a-f]{40}$ ]]; then usage >&2; exit 2; fi
 case "$3" in
     ui-chat) tests=(tests/test_chat_agent.py tests/test_ui_readability.py) ;;
     rom-hub) tests=(tests/test_hub_acquisition.py tests/test_issues_107_112.py) ;;
+    playnite) tests=(contrib/playnite/ROMarr/ROMarr.psm1) ;;
     packaging) tests=(tests/test_packaging.py tests/test_nas_packaging.py tests/test_installer.py) ;;
     *) usage >&2; exit 2 ;;
 esac
@@ -68,6 +69,23 @@ for test_file in "${tests[@]}"; do
     fi
 done
 
+script_dir="$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")"
+if [[ "$3" == playnite ]]; then
+    pwsh_dir="$(dirname -- "$(readlink -f -- /usr/bin/pwsh)")"
+    test "$pwsh_dir" = /opt/microsoft/powershell/7-lts
+    status=0
+    docker run --rm --network none --cap-drop ALL --security-opt no-new-privileges --read-only \
+        --tmpfs /tmp:rw,exec,nosuid,nodev,size=256m -e HOME=/tmp -e DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+        --mount "type=bind,source=$pwsh_dir,target=/opt/pwsh,readonly" \
+        --mount "type=bind,source=$work/source,target=/source,readonly" \
+        --mount "type=bind,source=$script_dir/playnite-resync.ps1,target=/proof.ps1,readonly" \
+        docker.io/library/python:3.13.18-bookworm@sha256:ee1a30c36c5cf43df939eb664489fb167e1bbe07cd884ea694054f6aff4dd9d9 \
+        /opt/pwsh/pwsh -NoLogo -NoProfile -NonInteractive -File /proof.ps1 \
+        -ModulePath /source/contrib/playnite/ROMarr/ROMarr.psm1 > "$record/playnite.log" 2>&1 || status=$?
+    cat "$record/playnite.log"
+    exit "$status"
+fi
+
 # Match the historical source's own core dependency, never the active fork's pin.
 mapfile -t pins < <(git -C "$work/source" show HEAD:.github/workflows/docker.yml |
     sed -nE 's|^ +pip install "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/([0-9a-f]{40})\.tar\.gz"$|\1|p' | sort -u)
@@ -79,7 +97,6 @@ printf 'rom_hub=%s\n' "${pins[0]}" >> "$record/identity"
 git -C "$work/source" show HEAD:requirements.txt > "$work/inputs/requirements.txt"
 sha256sum "$work/inputs/requirements.txt" | cut -d ' ' -f1 > "$record/requirements.sha256"
 # The isolated trusted image inputs ship beside this script.
-script_dir="$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")"
 install -m 0600 "$script_dir/Dockerfile.developer-tests" "$work/inputs/Dockerfile"
 install -m 0600 "$script_dir/pytest_git_shape_adapter.py" "$work/inputs/pytest_git_shape_adapter.py"
 docker build --progress=plain --build-arg "ROM_HUB_REV=${pins[0]}" --iidfile "$work/image" "$work/inputs" > "$record/build.log" 2>&1 ||
