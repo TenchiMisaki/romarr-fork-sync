@@ -15,7 +15,8 @@ from scripts.windows_candidate_receipt import SHA, WindowsCandidateBlocked, veri
 API = "https://api.github.com/repos/TenchiMisaki/romarr"
 DESTINATION = "ssh://git@ssh.github.com:443/TenchiMisaki/romarr.git"
 PUBLIC_GIT = "https://github.com/TenchiMisaki/romarr.git"
-WORKFLOW_BLOB = "ee78a3c50ecd00a7fcbba903d0eb08069d83c8fc"
+WORKFLOW_BASE = "a5ce069b9271373433d9830aa2af3f6975a87306"
+WORKFLOWS_TREE = "519f79444caa4de81a22743f2d3d133a9553b9b1"
 ATTEMPT = 1
 HOOK = """#!/bin/sh
 set -eu
@@ -32,16 +33,10 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _github(path, *, token=None, body=None):
+def _github(path):
     headers = {"Accept": "application/vnd.github+json",
                "X-GitHub-Api-Version": "2026-03-10", "Cache-Control": "no-cache"}
-    if token is not None:
-        headers["Authorization"] = "Bearer " + token
-    payload = None
-    if body is not None:
-        headers["Content-Type"] = "application/json"
-        payload = json.dumps(body).encode("ascii")
-    request = urllib.request.Request(API + path, data=payload, headers=headers)
+    request = urllib.request.Request(API + path, headers=headers)
     try:
         with urllib.request.build_opener(_NoRedirect).open(request, timeout=25) as response:
             data = response.read(2_000_001)
@@ -77,14 +72,14 @@ def _stage(repo, work, candidate, fork, ssh):
                 "GIT_AUTHOR_DATE": "2000-01-01T00:00:00Z",
                 "GIT_COMMITTER_DATE": "2000-01-01T00:00:00Z"}
     carrier = _git(repo, work, "commit-tree", base_tree, "-p", fork, "-p", candidate,
-                   "-m", f"Stage published-source candidate {candidate} for Windows [skip ci]",
+                   "-m", f"Stage published-source candidate {candidate} for Windows validation",
                    extra=identity)
     if not SHA.fullmatch(carrier):
         raise WindowsCandidateBlocked("Windows candidate carrier could not be verified")
     wanted = f"{carrier}\t{ref}"
     seen = _git(repo, work, "-c", "credential.helper=", "ls-remote", "--refs", PUBLIC_GIT, ref)
     if seen == wanted:
-        return
+        return carrier
     if seen:
         raise WindowsCandidateBlocked("Candidate staging ref already points elsewhere")
     hooks = work / "windows-stage-hooks"
@@ -99,6 +94,7 @@ def _stage(repo, work, candidate, fork, ssh):
                 "STAGE_SHA": carrier, "STAGE_REF": ref})
     if _git(repo, work, "-c", "credential.helper=", "ls-remote", "--refs", PUBLIC_GIT, ref) != wanted:
         raise WindowsCandidateBlocked("Candidate staging ref failed public readback")
+    return carrier
 
 
 def _private_open(path, flags):
@@ -128,41 +124,50 @@ def _save_record(path, record):
         os.close(folder)
 
 
-def verify_or_start_windows(work, repo, receipt, state, ssh, token, *, request=_github, stage=_stage):
-    """Return a verified receipt, or None while the one bound run is pending."""
+def verify_or_start_windows(work, repo, receipt, state, ssh, *, request=_github, stage=_stage):
+    """Stage a candidate once, then verify the Windows run for its carrier."""
     candidate, fork = receipt["candidate_sha"], receipt["fork_sha"]
     if not SHA.fullmatch(candidate) or not SHA.fullmatch(fork):
-        raise WindowsCandidateBlocked("Invalid Windows dispatch commit identity")
-    if _git(repo, work, "rev-parse", f"{fork}:.github/workflows/windows.yml") != WORKFLOW_BLOB:
-        raise WindowsCandidateBlocked("Windows workflow changed; review and re-pin before dispatch")
-    lock = state / f"windows-{candidate}.lock"
-    path = state / f"windows-{candidate}.json"
+        raise WindowsCandidateBlocked("Invalid Windows staging commit identity")
+    _git(repo, work, "merge-base", "--is-ancestor", WORKFLOW_BASE, fork)
+    if _git(repo, work, "rev-parse", f"{WORKFLOW_BASE}:.github/workflows") != WORKFLOWS_TREE:
+        raise WindowsCandidateBlocked("Pinned public staging workflow tree failed verification")
+    lock = state / f"windows-push-{candidate}.lock"
+    path = state / f"windows-push-{candidate}.json"
     with os.fdopen(_private_open(lock, os.O_WRONLY | os.O_CREAT), "w") as lock_file:
         try:
             fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return None
-        expected = {"candidate_sha": candidate, "workflow_sha": fork, "run_attempt": ATTEMPT}
+        expected = {"candidate_sha": candidate, "workflow_sha": WORKFLOW_BASE, "run_attempt": ATTEMPT}
+        context = {**expected, "fork_sha": fork, "upstream_sha": receipt["upstream_sha"]}
         if not path.exists():
             # An intent survives a crash or ambiguous response. Never repeat a write.
-            _save_record(path, expected)
-            stage(repo, work, candidate, fork, ssh)
-            response = request("/actions/workflows/windows.yml/dispatches", token=token,
-                               body={"ref": "main", "inputs": {"candidate_sha": candidate}})
-            run_id = response.get("workflow_run_id") if isinstance(response, dict) else None
-            if (type(run_id) is not int or run_id <= 0
-                    or response.get("run_url") != f"{API}/actions/runs/{run_id}"):
-                raise WindowsCandidateBlocked("Windows dispatch returned no confirmed run ID; reconcile before retry")
-            _save_record(path, {**expected, "run_id": run_id})
+            _save_record(path, context)
+            carrier = stage(repo, work, candidate, WORKFLOW_BASE, ssh)
+            if not isinstance(carrier, str) or not SHA.fullmatch(carrier):
+                raise WindowsCandidateBlocked("Candidate carrier was not confirmed")
+            _save_record(path, {**context, "carrier_sha": carrier})
             return None
         with os.fdopen(_private_open(path, os.O_RDONLY), "r", encoding="ascii") as stream:
             record = json.loads(stream.read(4097))
-        run_id = record.get("run_id") if isinstance(record, dict) else None
-        if type(run_id) is not int or run_id <= 0 or record != {**expected, "run_id": run_id}:
-            raise WindowsCandidateBlocked("Windows dispatch intent is unconfirmed or stale; reconcile before retry")
-        path_base = f"/actions/runs/{run_id}"
-        run = request(path_base)
-        if isinstance(run, dict) and run.get("status") in {"queued", "in_progress", "pending", "waiting", "requested"}:
+        carrier = record.get("carrier_sha") if isinstance(record, dict) else None
+        if (not isinstance(carrier, str) or not SHA.fullmatch(carrier)
+                or record != {**context, "carrier_sha": carrier}):
+            raise WindowsCandidateBlocked("Candidate staging is unconfirmed or stale; reconcile before retry")
+        response = request(f"/actions/workflows/windows.yml/runs?event=push&head_sha={carrier}&per_page=100")
+        runs = response.get("workflow_runs") if isinstance(response, dict) else None
+        if not isinstance(runs, list) or response.get("total_count") != len(runs):
+            raise WindowsCandidateBlocked("Incomplete Windows workflow run inventory")
+        if not runs:
             return None
-        jobs = request(path_base + f"/attempts/{ATTEMPT}/jobs?per_page=100")
-        return verify_windows_candidate(run, jobs, run_id=run_id, **expected)
+        if len(runs) != 1 or not isinstance(runs[0], dict):
+            raise WindowsCandidateBlocked("Ambiguous Windows workflow run inventory")
+        run = runs[0]
+        run_id = run.get("id")
+        if type(run_id) is not int or run_id <= 0:
+            raise WindowsCandidateBlocked("Invalid Windows run ID")
+        if run.get("status") in {"queued", "in_progress", "pending", "waiting", "requested"}:
+            return None
+        jobs = request(f"/actions/runs/{run_id}/attempts/{ATTEMPT}/jobs?per_page=100")
+        return verify_windows_candidate(run, jobs, run_id=run_id, carrier_sha=carrier, **expected)

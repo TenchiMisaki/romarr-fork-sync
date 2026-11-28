@@ -7,7 +7,7 @@ REPOSITORY = "TenchiMisaki/romarr"
 WORKFLOW_PATH = ".github/workflows/windows.yml"
 WORKFLOW_ID = 411590946
 SHA = re.compile(r"[0-9a-f]{40}")
-CHECKOUT = "Verify exact candidate checkout"
+CHECKOUT = "Verify and check out staged candidate"
 DESKTOP = "Native desktop package and EXE proof"
 RELEASE = "Attach tested desktop packages to release"
 INSTALLER_UPLOAD = "Upload desktop ZIP and unsigned MSIX"
@@ -56,13 +56,8 @@ def _named_items(items, label):
     return found
 
 
-def verify_windows_candidate(run, job_page, *, run_id, run_attempt, workflow_sha, candidate_sha):
-    """Accept only complete results bound to a trusted dispatch record.
-
-    Read run and attempt-specific job metadata directly from GitHub. Supply the
-    expected identifiers from the local dispatch record, not from this response.
-    The workflow's checked-out candidate differs from the run's main-branch SHA.
-    """
+def verify_windows_candidate(run, job_page, *, run_id, run_attempt, workflow_sha, candidate_sha, carrier_sha):
+    """Accept only a completed Windows push run for the trusted carrier."""
     if (
         not _positive_int(run_id)
         or not _positive_int(run_attempt)
@@ -70,6 +65,8 @@ def verify_windows_candidate(run, job_page, *, run_id, run_attempt, workflow_sha
         or not SHA.fullmatch(workflow_sha)
         or not isinstance(candidate_sha, str)
         or not SHA.fullmatch(candidate_sha)
+        or not isinstance(carrier_sha, str)
+        or not SHA.fullmatch(carrier_sha)
     ):
         raise WindowsCandidateBlocked("Invalid expected Windows dispatch identity")
     if not isinstance(run, dict) or (
@@ -77,10 +74,9 @@ def verify_windows_candidate(run, job_page, *, run_id, run_attempt, workflow_sha
         or not _matches_integer(run.get("run_attempt"), run_attempt)
         or not _matches_integer(run.get("workflow_id"), WORKFLOW_ID)
         or run.get("path") != WORKFLOW_PATH
-        or run.get("event") != "workflow_dispatch"
-        or run.get("head_branch") != "main"
-        or run.get("head_sha") != workflow_sha
-        or run.get("display_title") != f"Windows candidate {candidate_sha}"
+        or run.get("event") != "push"
+        or run.get("head_branch") != f"romarr-windows-candidate/{candidate_sha}"
+        or run.get("head_sha") != carrier_sha
         or not _repo_matches(run.get("repository"))
         or not _repo_matches(run.get("head_repository"))
     ):
@@ -100,7 +96,7 @@ def verify_windows_candidate(run, job_page, *, run_id, run_attempt, workflow_sha
         if (
             not _matches_integer(job.get("run_id"), run_id)
             or not _matches_integer(job.get("run_attempt"), run_attempt)
-            or job.get("head_sha") != workflow_sha
+            or job.get("head_sha") != carrier_sha
             or job.get("status") != "completed"
             or job.get("conclusion") != ("skipped" if name == RELEASE else "success")
         ):
@@ -117,4 +113,4 @@ def verify_windows_candidate(run, job_page, *, run_id, run_attempt, workflow_sha
         if name == DESKTOP and steps.get(INSTALLER_UPLOAD, {}).get("conclusion") != "skipped":
             raise WindowsCandidateBlocked("Candidate run did not skip the installer upload")
     return {"run_id": run_id, "run_attempt": run_attempt,
-            "workflow_sha": workflow_sha, "candidate_sha": candidate_sha}
+            "workflow_sha": workflow_sha, "candidate_sha": candidate_sha, "carrier_sha": carrier_sha}

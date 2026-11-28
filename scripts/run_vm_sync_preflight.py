@@ -52,7 +52,7 @@ def source_scope(git, receipt):
     return True
 
 
-def publish_local_candidate(work, repo, receipt, evidence, state, credential, windows_token=None):
+def publish_local_candidate(work, repo, receipt, evidence, state, credential, windows_gate=False):
     if not evidence["local_publication_scope"]:
         return {"publication": "held-for-scope-review"}
     require_private(state, directory=True)
@@ -65,8 +65,8 @@ def publish_local_candidate(work, repo, receipt, evidence, state, credential, wi
            "-o", f"UserKnownHostsFile={known_hosts}", "-o", "GlobalKnownHostsFile=/dev/null",
            "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", "ConnectTimeout=15"]
     windows = {}
-    if windows_token is not None:
-        checked = verify_or_start_windows(work, repo, receipt, state, ssh, windows_token)
+    if windows_gate:
+        checked = verify_or_start_windows(work, repo, receipt, state, ssh)
         if checked is None:
             return {"publication": "waiting-for-windows-candidate", "windows_native": "pending"}
         windows = {"windows_native": "verified", "windows_run_id": checked["run_id"]}
@@ -194,16 +194,8 @@ def main():
                 raise PromotionBlocked("Isolated fork deploy credential unavailable")
             key = Path(credentials) / "fork-sync-key"
             require_private(key)
-            windows_token = None
-            if args.windows_gate:
-                token_path = Path(credentials) / "windows-actions-token"
-                if not 1 <= require_private(token_path) <= 4096:
-                    raise PromotionBlocked("Invalid scoped Windows Actions credential")
-                windows_token = token_path.read_text(encoding="ascii").rstrip("\n")
-                if not windows_token or any(char.isspace() for char in windows_token):
-                    raise PromotionBlocked("Invalid scoped Windows Actions credential")
             def publish(work, repo, receipt, proof):
-                return publish_local_candidate(work, repo, receipt, proof, args.publish_state, key, windows_token)
+                return publish_local_candidate(work, repo, receipt, proof, args.publish_state, key, args.windows_gate)
         evidence.update(expected, **read_record(record, expected, publish))
         if evidence["status"] == "locally-verified-merge":
             if not publish:
