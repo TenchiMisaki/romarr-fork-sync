@@ -15,8 +15,8 @@ from scripts.windows_candidate_receipt import SHA, WindowsCandidateBlocked, veri
 API = "https://api.github.com/repos/TenchiMisaki/romarr"
 DESTINATION = "ssh://git@ssh.github.com:443/TenchiMisaki/romarr.git"
 PUBLIC_GIT = "https://github.com/TenchiMisaki/romarr.git"
-WORKFLOW_BASE = "a5ce069b9271373433d9830aa2af3f6975a87306"
-WORKFLOWS_TREE = "519f79444caa4de81a22743f2d3d133a9553b9b1"
+WORKFLOW_BASE = "c75b9931f01096cef90a35a49564b50cbde2cb83"
+WORKFLOWS_TREE = "be209b2296923f188151d4afeacc19e4edfe2848"
 ATTEMPT = 1
 HOOK = """#!/bin/sh
 set -eu
