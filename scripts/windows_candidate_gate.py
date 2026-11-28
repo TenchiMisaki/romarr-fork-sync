@@ -177,5 +177,11 @@ def verify_or_start_candidate(work, repo, receipt, state, ssh, *, workflow_base,
             raise WindowsCandidateBlocked("Invalid Windows run ID")
         if run.get("status") in {"queued", "in_progress", "pending", "waiting", "requested"}:
             return None
-        jobs = request(f"/actions/runs/{run_id}/attempts/{ATTEMPT}/jobs?per_page=100")
-        return verify(run, jobs, run_id=run_id, carrier_sha=carrier, **expected)
+        attempt = run.get("run_attempt")
+        if type(attempt) is not int or attempt < ATTEMPT:
+            raise WindowsCandidateBlocked("Invalid candidate workflow run attempt")
+        # The staging intent remains bound to the same carrier. Every required
+        # job must have passed in this exact attempt, including after a rerun.
+        jobs = request(f"/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
+        return verify(run, jobs, run_id=run_id, run_attempt=attempt, carrier_sha=carrier,
+                      workflow_sha=workflow_base, candidate_sha=candidate)
