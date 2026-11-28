@@ -20,6 +20,8 @@ from scripts.release_trial import ReleaseTrialBlocked, assess_release_trial
 from scripts.verify_scheduled_release import read_destination_rules
 from scripts.verified_git_bundle import MAX_SIZE, SHA, digest_file
 
+from scripts.windows_candidate_gate import verify_or_start_windows
+
 CONTROLLER = "afd97954356fc6f6e10b5eba819f4c37b9556aac"
 CANDIDATE_REF = "refs/heads/romarr-local-candidate"
 WRITE_URL = "ssh://git@ssh.github.com:443/TenchiMisaki/romarr.git"
@@ -50,7 +52,7 @@ def source_scope(git, receipt):
     return True
 
 
-def publish_local_candidate(work, repo, receipt, evidence, state, credential):
+def publish_local_candidate(work, repo, receipt, evidence, state, credential, windows_token=None):
     if not evidence["local_publication_scope"]:
         return {"publication": "held-for-scope-review"}
     require_private(state, directory=True)
@@ -62,6 +64,14 @@ def publish_local_candidate(work, repo, receipt, evidence, state, credential):
            "-o", "IdentityAgent=none", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
            "-o", f"UserKnownHostsFile={known_hosts}", "-o", "GlobalKnownHostsFile=/dev/null",
            "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", "ConnectTimeout=15"]
+    windows = {}
+    if windows_token is not None:
+        checked = verify_or_start_windows(work, repo, receipt, state, ssh, windows_token)
+        if checked is None:
+            return {"publication": "waiting-for-windows-candidate", "windows_native": "pending"}
+        windows = {"windows_native": "verified", "windows_run_id": checked["run_id"]}
+        verify_public_source_agreement(receipt)
+        read_destination_rules(receipt["fork_sha"])
     old, upstream = receipt["fork_sha"], receipt["upstream_sha"]
     candidate, tree = receipt["candidate_sha"], receipt["candidate_tree_sha"]
     try:
@@ -86,7 +96,7 @@ def publish_local_candidate(work, repo, receipt, evidence, state, credential):
         try:
             if observe_published_fork(candidate) == wanted:
                 return {"publication": "verified-direct-update", "write_performed": True,
-                        "readback_attempts": attempt}
+                        "readback_attempts": attempt, **windows}
         except ValueError:
             pass
         print(f"Publication readback {attempt}/{len(READBACK_DELAYS)} is pending after {delay}s interval", flush=True)
@@ -166,7 +176,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state-directory", type=Path, required=True)
     parser.add_argument("--publish-state", type=Path, help="Enable the direct update under the local publication scope")
+    parser.add_argument("--windows-gate", action="store_true", help="Require a verified exact-candidate Windows run")
     args = parser.parse_args()
+    if args.windows_gate and not args.publish_state:
+        parser.error("--windows-gate requires --publish-state")
     evidence = {"write_performed": False}
     try:
         require_private(args.state_directory, directory=True)
@@ -181,14 +194,23 @@ def main():
                 raise PromotionBlocked("Isolated fork deploy credential unavailable")
             key = Path(credentials) / "fork-sync-key"
             require_private(key)
+            windows_token = None
+            if args.windows_gate:
+                token_path = Path(credentials) / "windows-actions-token"
+                if not 1 <= require_private(token_path) <= 4096:
+                    raise PromotionBlocked("Invalid scoped Windows Actions credential")
+                windows_token = token_path.read_text(encoding="ascii").rstrip("\n")
+                if not windows_token or any(char.isspace() for char in windows_token):
+                    raise PromotionBlocked("Invalid scoped Windows Actions credential")
             def publish(work, repo, receipt, proof):
-                return publish_local_candidate(work, repo, receipt, proof, args.publish_state, key)
+                return publish_local_candidate(work, repo, receipt, proof, args.publish_state, key, windows_token)
         evidence.update(expected, **read_record(record, expected, publish))
         if evidence["status"] == "locally-verified-merge":
             if not publish:
                 evidence.update(read_destination_rules(expected["fork_sha"]))
                 verify_public_source_agreement(expected)
-            evidence.update(publisher_enabled=bool(publish), windows_native="not-tested-by-this-service")
+            evidence.update(publisher_enabled=bool(publish))
+            evidence.setdefault("windows_native", "not-tested-by-this-service")
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         # Git stderr, paths, and auth details are not written to the journal.
         message = str(error) if isinstance(error, (PromotionBlocked, ReleaseTrialBlocked)) else type(error).__name__
