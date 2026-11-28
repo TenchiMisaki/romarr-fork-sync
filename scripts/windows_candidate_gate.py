@@ -39,7 +39,7 @@ def _github(path):
                "X-GitHub-Api-Version": "2026-03-10", "Cache-Control": "no-cache"}
     request = urllib.request.Request(API + path, headers=headers)
     try:
-        with urllib.request.build_opener(_NoRedirect).open(request, timeout=25) as response:
+        with urllib.request.build_opener(_NoRedirect).open(authenticate_public_read(request), timeout=25) as response:
             data = response.read(2_000_001)
             if len(data) > 2_000_000:
                 raise WindowsCandidateBlocked("Windows API response exceeded size limit")
