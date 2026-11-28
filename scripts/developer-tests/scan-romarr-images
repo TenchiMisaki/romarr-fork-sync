@@ -1,0 +1,51 @@
+#!/bin/bash
+set -euo pipefail
+source_tree="$1"
+commit="$2"
+work="$3"
+record="$4"
+test "$(git -C "$source_tree" rev-parse HEAD)" = "$commit"
+test -x /usr/bin/trivy
+mkdir "$work/image-source"
+git -C "$source_tree" -c tar.umask=0022 archive HEAD | tar --no-same-owner -xp -C "$work/image-source"
+for edition in standard browser; do
+    case "$edition" in
+        standard) dockerfile=Dockerfile ;;
+        browser) dockerfile=Dockerfile.browser ;;
+    esac
+    docker build --progress=plain -f "$work/image-source/$dockerfile" \
+        --build-arg ROMARR_BUILD_KIND=development --build-arg "ROMARR_SOURCE_REVISION=$commit" \
+        --iidfile "$work/$edition.id" "$work/image-source" > "$record/$edition-build.log" 2>&1 ||
+        { tail -n 15 "$record/$edition-build.log"; exit 1; }
+    image="$(cat "$work/$edition.id")"
+    test "$(docker image inspect --format '{{.Id}}' "$image")" = "$image"
+    printf '%s\n' "$image" > "$record/$edition-image-id"
+    /usr/bin/trivy image --image-src docker --scanners vuln --pkg-types os,library --offline-scan \
+        --disable-telemetry --list-all-pkgs --no-progress --exit-code 0 --timeout 3m \
+        --format json --output "$record/$edition.json" "$image" > "$record/$edition-trivy.log" 2>&1 ||
+        { tail -n 15 "$record/$edition-trivy.log"; exit 1; }
+done
+python3 - "$record" <<'PY' | tee "$record/summary.json"
+import json
+import sys
+from collections import Counter
+from pathlib import Path
+root = Path(sys.argv[1])
+summary = {}
+for edition in ("standard", "browser"):
+    report = json.loads((root / f"{edition}.json").read_text())
+    classes = {"os-pkgs": 0, "lang-pkgs": 0}
+    severity = Counter()
+    for row in report.get("Results") or []:
+        if row.get("Class") in classes:
+            classes[row["Class"]] += len(row.get("Packages") or [])
+            severity.update(item.get("Severity", "UNKNOWN") for item in row.get("Vulnerabilities") or [])
+    if not all(classes.values()):
+        raise SystemExit(f"Scan incomplete for {edition}: {classes}")
+    summary[edition] = {
+        "image_id": (root / f"{edition}-image-id").read_text().strip(),
+        "packages": classes, "findings_by_severity": dict(severity),
+    }
+print(json.dumps(summary, indent=2, sort_keys=True))
+PY
+printf '%s\n' 'Report only: findings do not affect fork publication.'

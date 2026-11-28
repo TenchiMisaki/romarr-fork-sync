@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 usage() {
-    printf '%s\n' 'Usage: romarr-dev-test <fork|upstream|absolute-local-repo> <40-character-commit> <ui-chat|rom-hub|packaging|playnite>'
+    printf '%s\n' 'Usage: romarr-dev-test <fork|upstream|absolute-local-repo> <40-character-commit> <ui-chat|rom-hub|packaging|playnite|image-scan>'
 }
 if [[ "${1-}" == --help && "$#" == 1 ]]; then usage; exit 0; fi
 if [[ "$#" != 3 || ! "$2" =~ ^[0-9a-f]{40}$ ]]; then usage >&2; exit 2; fi
@@ -9,6 +9,7 @@ if [[ "$#" != 3 || ! "$2" =~ ^[0-9a-f]{40}$ ]]; then usage >&2; exit 2; fi
 case "$3" in
     ui-chat) tests=(tests/test_chat_agent.py tests/test_ui_readability.py) ;;
     rom-hub) tests=(tests/test_hub_acquisition.py tests/test_issues_107_112.py) ;;
+    image-scan) tests=(Dockerfile Dockerfile.browser) ;;
     playnite) tests=(contrib/playnite/ROMarr/ROMarr.psm1) ;;
     packaging) tests=(tests/test_packaging.py tests/test_nas_packaging.py tests/test_installer.py) ;;
     *) usage >&2; exit 2 ;;
@@ -64,7 +65,7 @@ mkdir "$work/git-home" "$work/inputs"
 git -C "$work/source" rev-parse 'HEAD^{tree}' >> "$record/identity"
 for test_file in "${tests[@]}"; do
     if ! git -C "$work/source" cat-file -e "HEAD:$test_file"; then
-        printf 'Required test file missing from %s: %s\n' "$2" "$test_file" >&2
+        printf 'Required file missing from %s: %s\n' "$2" "$test_file" >&2
         exit 1
     fi
 done
@@ -84,6 +85,11 @@ if [[ "$3" == playnite ]]; then
         -ModulePath /source/contrib/playnite/ROMarr/ROMarr.psm1 > "$record/playnite.log" 2>&1 || status=$?
     cat "$record/playnite.log"
     exit "$status"
+fi
+
+if [[ "$3" == image-scan ]]; then
+    "$script_dir/scan-romarr-images" "$work/source" "$2" "$work" "$record"
+    exit 0
 fi
 
 # Match the historical source's own core dependency, never the active fork's pin.
