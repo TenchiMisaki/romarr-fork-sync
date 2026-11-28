@@ -118,7 +118,7 @@ def app_token(config, key):
 def verify_sources(repo, token, evidence):
     fork, upstream = evidence["fork_sha"], evidence["upstream_sha"]
     target = request(FORK_API, token)
-    source = request(f"/repos/{UPSTREAM_REPO}")
+    source = request(f"/repos/{UPSTREAM_REPO}", token)
     if (target.get("id") != REPO_ID or target.get("full_name") != REPO
             or target.get("private") is not False or target.get("fork") is not True
             or target.get("parent", {}).get("full_name") != UPSTREAM_REPO
@@ -133,7 +133,7 @@ def verify_sources(repo, token, evidence):
             or len(rules) != 2 or {r.get("type") for r in rules} != {"deletion", "non_fast_forward"}
             or any(r.get("ruleset_id") != 27294472 or r.get("ruleset_source") != REPO for r in rules)):
         raise Blocked("fork protection policy or expected fork head changed")
-    official = request(f"/repos/{UPSTREAM_REPO}/git/ref/heads/main")
+    official = request(f"/repos/{UPSTREAM_REPO}/git/ref/heads/main", token)
     if official.get("object", {}).get("sha") != upstream or git_tips(repo) != (fork, upstream):
         raise Blocked("source tips changed after validation")
 
