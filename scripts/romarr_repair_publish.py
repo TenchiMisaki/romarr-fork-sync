@@ -290,8 +290,8 @@ def publish(repo, state, credentials, evidence):
     merge_ref = f"refs/pull/{number}/merge"
     # GitHub's evaluated merge object is fetched by exact PR ref, then compared
     # against independently computed tree and parents before any branch update.
-    merge_oid = pr.get("merge_commit_sha")
-    if pr.get("mergeable") is not True or not isinstance(merge_oid, str) or not SHA.fullmatch(merge_oid):
+    merge_oid = remote_ref(repo, FORK, merge_ref)
+    if pr.get("mergeable") is not True or merge_oid is None:
         raise Hold("GitHub PR merge tree is unavailable")
     git(repo, "fetch", "--no-tags", FORK, merge_ref)
     actual = git(repo, "rev-parse", "FETCH_HEAD").stdout.decode().strip()
@@ -303,7 +303,8 @@ def publish(repo, state, credentials, evidence):
         raise Blocked("GitHub PR merge differs from the inspected fork repair")
     verify_sources(repo, token, evidence)
     fresh_pr = unique_pr(branch, evidence, token)
-    if not fresh_pr or fresh_pr.get("merge_commit_sha") != actual or fresh_pr.get("mergeable") is not True:
+    if (not fresh_pr or fresh_pr.get("mergeable") is not True
+            or remote_ref(repo, FORK, merge_ref) != actual):
         raise Blocked("repair PR source changed before publication")
     exact_checks(fresh_pr, token)
     if git_tips(repo) != (fork, evidence["upstream_sha"]):
@@ -315,7 +316,7 @@ def publish(repo, state, credentials, evidence):
             time.sleep(2)
         current = request(FORK_API + "/git/ref/heads/main", token)["object"]["sha"]
         merged = request(FORK_API + f"/pulls/{number}", token)
-        if current == actual and merged.get("merged") is True and merged.get("merge_commit_sha") == actual:
+        if current == actual and merged.get("merged") is True:
             return {"status": "repair-pr-merged", "pr": number, "merge_sha": actual, "write_performed": True}
         if current not in (fork, actual):
             break
