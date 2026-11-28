@@ -1,5 +1,7 @@
 from pathlib import Path
 from unittest.mock import patch, Mock
+
+import pytest
 from scripts import run_vm_sync_preflight as pub
 from scripts import windows_candidate_gate as gate
 from scripts.windows_candidate_receipt import REQUIRED_STEPS, DESKTOP, INSTALLER_UPLOAD, WORKFLOW_ID, WORKFLOW_PATH, REPOSITORY, WindowsCandidateBlocked
@@ -36,11 +38,20 @@ def test_failed_windows_attempt_does_not_block_a_verified_rerun(tmp_path):
     def verify(*args):
         return gate.verify_or_start_windows(*args, request=request, stage=stage)
 
+    expected_tag = f"refs/tags/romarr-windows-candidate/{receipt['candidate_sha']}"
+    observed_tag = ""
+
+    def git_response(_repo, _work, *args):
+        if "ls-remote" in args:
+            assert args[-1] == expected_tag
+            return observed_tag
+        return gate.WORKFLOWS_TREE
+
     context = dict(local_publication_scope=True)
     def publish():
         return pub.publish_local_candidate(work, work, receipt, context, state, Path("no-live-credential"), True)
 
-    with patch.object(gate, "_git", return_value=gate.WORKFLOWS_TREE), \
+    with patch.object(gate, "_git", side_effect=git_response), \
          patch.object(pub, "verify_or_start_windows", side_effect=verify), \
          patch.object(pub, "packaging_changed", return_value=False), \
          patch.object(pub, "verify_public_source_agreement"), \
@@ -50,6 +61,10 @@ def test_failed_windows_attempt_does_not_block_a_verified_rerun(tmp_path):
              "head":receipt["candidate_sha"], "tree":receipt["candidate_tree_sha"],
              "parents":[receipt["fork_sha"], receipt["upstream_sha"]]}):
         assert publish()["publication"] == "waiting-for-windows-candidate"
+        with pytest.raises(WindowsCandidateBlocked, match="validation tag is missing or changed"):
+            publish()
+        push.assert_not_called()
+        observed_tag = f"{carrier}\t{expected_tag}"
         try: publish()
         except WindowsCandidateBlocked as error:
             assert "has not succeeded" in str(error), error
