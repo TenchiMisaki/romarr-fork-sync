@@ -59,6 +59,21 @@ class Publication(unittest.TestCase):
             "state": "open", "draft": False, "number": 10,
         }
 
+    def test_app_token_accepts_stateless_installation_token(self):
+        installation = {"id": 10, "app_id": 42, "account": {"login": "TenchiMisaki"},
+                        "repository_selection": "selected"}
+        scope = {"total_count": 1, "repositories": [{"id": publish.REPO_ID}]}
+        config = {"app_id": 42, "installation_id": 10}
+        with patch.object(publish.subprocess, "run") as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = b"signature"
+            for token in ("ghs_opaque", "ghs_42_header.payload.signature-with-dash"):
+                with patch.object(publish, "request", side_effect=[installation, {"token": token}, scope]):
+                    self.assertEqual(publish.app_token(config, Path("unused")), token)
+            with patch.object(publish, "request", side_effect=[installation, {"token": "bad\r\nheader"}]):
+                with self.assertRaises(repair.Blocked):
+                    publish.app_token(config, Path("unused"))
+
     def test_reuses_one_pr_and_checks_full_record(self):
         with patch.object(publish, "request", side_effect=[[{"number": 10}], self.pr]) as call:
             self.assertEqual(publish.unique_pr(self.branch, self.evidence, "token"), self.pr)

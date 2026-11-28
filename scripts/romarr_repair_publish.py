@@ -106,7 +106,8 @@ def app_token(config, key):
         raise Blocked("GitHub App is not the expected selected-repository installation")
     token = request(f"/app/installations/{installation_id}/access_tokens", jwt, "POST",
                     {"repository_ids": [REPO_ID], "permissions": PERMISSIONS})["token"]
-    if not re.fullmatch(r"[A-Za-z0-9_]+", token):
+    # Treat GitHub installation tokens as opaque. Validate header safety only.
+    if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", token):
         raise Blocked("GitHub issued an unexpected access token")
     scope = request("/installation/repositories", token)
     if scope["total_count"] != 1 or [r["id"] for r in scope["repositories"]] != [REPO_ID]:
