@@ -1,0 +1,15 @@
+[Unit]
+Description=ROMarr approved fork repair publisher
+ConditionPathExists=%h/.config/romarr-fork-repair/app.json
+ConditionPathExists=%h/.config/romarr-fork-repair/app.pem
+
+[Service]
+Type=oneshot
+UMask=0077
+StateDirectory=romarr-fork-repair-live
+TimeoutStartSec=8min
+UnsetEnvironment=GH_TOKEN GITHUB_TOKEN ROMARR_FORK_TOKEN ROMARR_READ_TOKEN SSH_AUTH_SOCK
+Environment=PYTHONDONTWRITEBYTECODE=1
+LoadCredential=app.json:%h/.config/romarr-fork-repair/app.json
+LoadCredential=app.pem:%h/.config/romarr-fork-repair/app.pem
+ExecStart=/usr/bin/bash %h/.local/share/romarr-fork-repair/run-observer.sh %S/romarr-fork-repair-live live

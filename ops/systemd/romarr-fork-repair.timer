@@ -1,0 +1,10 @@
+[Unit]
+Description=Observe ROMarr fork repair eligibility
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=15min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target
