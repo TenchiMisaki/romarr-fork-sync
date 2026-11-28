@@ -60,8 +60,6 @@ on:
       - tests/test_verify_history_scan.py
       - .github/workflows/merge-v2-policy.yml
   workflow_dispatch:
-  schedule:
-    - cron: '22 * * * *'
 
 permissions:
   contents: read
