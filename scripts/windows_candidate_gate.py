@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import urllib.request
 
+from scripts.vm_public_api import authenticate_public_read
 from scripts.windows_candidate_receipt import SHA, WindowsCandidateBlocked, verify_windows_candidate
 
 API = "https://api.github.com/repos/TenchiMisaki/romarr"

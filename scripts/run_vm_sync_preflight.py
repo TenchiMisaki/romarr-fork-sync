@@ -20,6 +20,7 @@ from scripts.release_trial import ReleaseTrialBlocked, assess_release_trial
 from scripts.verify_scheduled_release import read_destination_rules
 from scripts.verified_git_bundle import MAX_SIZE, SHA, digest_file
 
+from scripts.vm_public_api import enable_vm_public_reads
 from scripts.windows_candidate_gate import verify_or_start_windows
 from scripts.nas_candidate_gate import packaging_changed, verify_or_start_nas
 
@@ -193,13 +194,15 @@ def main():
     evidence = {"write_performed": False}
     try:
         require_private(args.state_directory, directory=True)
+        credentials = os.environ.get("CREDENTIALS_DIRECTORY")
+        if args.publish_state and credentials:
+            enable_vm_public_reads(Path(credentials))
         expected = {key: read_public_git_main(url) for key, url in PUBLIC_GIT_SOURCES.items()}
         verify_public_source_agreement(expected)
         record = args.state_directory / f"{expected['fork_sha']}-{expected['upstream_sha']}-{CONTROLLER}"
         publish = None
         if args.publish_state:
             os.umask(0o077)
-            credentials = os.environ.get("CREDENTIALS_DIRECTORY")
             if not credentials:
                 raise PromotionBlocked("Isolated fork deploy credential unavailable")
             key = Path(credentials) / "fork-sync-key"

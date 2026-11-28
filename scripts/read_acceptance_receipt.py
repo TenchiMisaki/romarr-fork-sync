@@ -15,6 +15,8 @@ from scripts.acceptance_receipts import (
     validate_main_candidate_run,
 )
 
+from scripts.vm_public_api import authenticate_public_read
+
 ROOT = f"https://api.github.com/repos/{REPOSITORY}"
 MAX_RESPONSE_BYTES = 2_000_000
 
@@ -46,6 +48,7 @@ def _authenticated_get(path, token):
 
 
 def _read_github_json(req, expected_type=dict):
+    req = authenticate_public_read(req)
     opener = urllib.request.build_opener(_RejectRedirects())
     try:
         with opener.open(req, timeout=20) as response:
