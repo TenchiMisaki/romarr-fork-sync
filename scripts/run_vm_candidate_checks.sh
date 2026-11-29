@@ -36,6 +36,7 @@ if ! mkdir -m 0700 -- "$record" 2>/dev/null; then
 fi
 work="$(mktemp -d /tmp/romarr-local-validation.XXXXXXXX)"
 docker_hosted_required=0
+linux_hosted_required=0
 finish() {
     checks_exit=$?
     cleanup_exit=0
@@ -46,11 +47,11 @@ finish() {
     fi
     END_EPOCH="$(date +%s)"
     receipt_exit=$result
-    if (( result == 0 && docker_hosted_required == 1 )); then
+    if (( result == 0 && (docker_hosted_required == 1 || linux_hosted_required == 1) )); then
         receipt_exit=75
     fi
-    printf 'exit=%s\nchecks_exit=%s\ncleanup_exit=%s\nfinished=%s\ndocker_hosted_required=%s\n' \
-        "$receipt_exit" "$checks_exit" "$cleanup_exit" "$(date -Iseconds)" "$docker_hosted_required" > "$record/result.tmp"
+    printf 'exit=%s\nchecks_exit=%s\ncleanup_exit=%s\nfinished=%s\ndocker_hosted_required=%s\nlinux_hosted_required=%s\n' \
+        "$receipt_exit" "$checks_exit" "$cleanup_exit" "$(date -Iseconds)" "$docker_hosted_required" "$linux_hosted_required" > "$record/result.tmp"
     mv -- "$record/result.tmp" "$record/result"
     printf '%s\n' '================ DIAGNOSTIC FINISH ================'
     date -Iseconds
@@ -81,8 +82,6 @@ source="$work/candidate"
     # A merge conflict or different parent identity is a review item.
     test "$(git show -s --format=%P HEAD)" = "$fork $upstream"
     git diff --check "$fork" HEAD
-    test "$(git rev-parse HEAD:requirements.txt)" = aa5e1443cc55bf6cfcebb59a7a93f31cd4d81012
-    git show HEAD:requirements.txt > "$work/inputs/requirements.txt"
     git rev-parse HEAD HEAD^{tree} | tee "$record/identity"
 ) > "$record/merge.log" 2>&1
 test -f "$record/identity" || { printf '%s\n' 'NO_ACTION: fork already contains upstream'; exit 0; }
@@ -111,6 +110,15 @@ python3 scripts/materialize_history_paths.py --source "$source" --base "$base" -
 status=0
 scan "$work/history-paths" paths || status=$?
 python3 scripts/verify_history_scan.py --inventory "$record/paths-inventory.json" --report "$record/paths.json" --scanner-exit "$status"
+python3 -I scripts/candidate_validation_routes.py --repo "$source" --fork "$fork" --candidate "$candidate" > "$record/validation-routes.json"
+linux_route="$(python3 -Ic 'import json, sys; print(json.load(open(sys.argv[1]))["linux"])' "$record/validation-routes.json")"
+docker_route="$(python3 -Ic 'import json, sys; print(json.load(open(sys.argv[1]))["docker"])' "$record/validation-routes.json")"
+if [[ "$linux_route" == hosted ]]; then
+    linux_hosted_required=1
+    printf '%s\n' 'VALIDATION_STAGE=linux-hosted-required'
+else
+test "$linux_route" = local
+git -C "$source" show HEAD:requirements.txt > "$work/inputs/requirements.txt"
 # Extend the trusted VM image only. The source checkout is mounted later,
 # with no network or credentials. Archive fixtures and the RAR tool are pinned.
 cat >> "$work/inputs/Dockerfile.candidate-tests" <<'DOCKERFILE'
@@ -137,14 +145,12 @@ if grep -E '^SKIPPED .*([Rr][Aa][Rr] support is not installed|no browser here:|S
     exit 1
 fi
 tail -n 5 "$record/pytest.log"
-git -C "$source" diff --name-only --no-renames -z "$fork" HEAD -- \
-    Dockerfile Dockerfile.browser Dockerfile.dockerignore Dockerfile.browser.dockerignore .dockerignore requirements.txt docker/ > "$work/docker-changes"
-if [[ -s "$work/docker-changes" ]]; then
+fi
+if [[ "$docker_route" == hosted ]]; then
     docker_hosted_required=1
     printf '%s\n' 'VALIDATION_STAGE=docker-hosted-required'
-    git -C "$source" -c core.quotePath=true diff --name-status --no-renames "$fork" HEAD -- \
-        Dockerfile Dockerfile.browser Dockerfile.dockerignore Dockerfile.browser.dockerignore .dockerignore requirements.txt docker/
 else
+test "$docker_route" = local
 (
     printf '%s\n' 'VALIDATION_STAGE=docker-smoke'
     mkdir -m 0755 "$work/docker-source"
@@ -201,8 +207,8 @@ test "$(gh api --method GET repos/TenchiMisaki/romarr/git/ref/heads/main --jq .o
 test "$(gh api --method GET repos/BlizzHacker/romarr/git/ref/heads/main --jq .object.sha)" = "$upstream"
 git -C "$source" branch romarr-local-candidate "$candidate"
 git -C "$source" bundle create "$record/candidate.bundle" refs/heads/romarr-local-candidate
-if (( docker_hosted_required == 1 )); then
-    printf '%s\n' 'PASS: Linux application tests and security scans. Hosted Docker validation is required before publication.'
+if (( docker_hosted_required == 1 || linux_hosted_required == 1 )); then
+    printf '%s\n' 'PASS: completed required local validation. Hosted checks remain required before publication.'
 else
     printf '%s\n' 'PASS: Linux application tests, security scans and Docker smoke checks.'
 fi
