@@ -22,8 +22,10 @@ from scripts.verified_git_bundle import MAX_SIZE, SHA, digest_file
 
 from scripts.vm_public_api import enable_vm_public_reads
 from scripts.windows_candidate_gate import verify_or_start_windows
-from scripts.nas_candidate_gate import packaging_changed, verify_or_start_nas
-from scripts.docker_candidate_gate import docker_inputs_changed, verify_or_start_docker
+from scripts.nas_candidate_gate import verify_or_start_nas
+from scripts.docker_candidate_gate import verify_or_start_docker
+from scripts.candidate_validation_routes import checks_for_candidate
+from scripts.quality_candidate_gate import required_quality_jobs, verify_or_start_quality
 
 CONTROLLER = "afd97954356fc6f6e10b5eba819f4c37b9556aac"
 CANDIDATE_REF = "refs/heads/romarr-local-candidate"
@@ -55,7 +57,7 @@ def source_scope(git, receipt):
     return True
 
 
-def publish_local_candidate(work, repo, receipt, evidence, state, credential, windows_gate=False, docker_pin=None):
+def publish_local_candidate(work, repo, receipt, evidence, state, credential, windows_gate=False, docker_pin=None, quality_pin=None):
     if not evidence["local_publication_scope"]:
         return {"publication": "held-for-scope-review"}
     require_private(state, directory=True)
@@ -67,9 +69,20 @@ def publish_local_candidate(work, repo, receipt, evidence, state, credential, wi
            "-o", "IdentityAgent=none", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
            "-o", f"UserKnownHostsFile={known_hosts}", "-o", "GlobalKnownHostsFile=/dev/null",
            "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", "ConnectTimeout=15"]
+    routes = checks_for_candidate(str(repo), receipt["fork_sha"], receipt["candidate_sha"])
     windows = {}
     docker = {}
-    if docker_inputs_changed(repo, work, receipt):
+    quality = {}
+    if len(required_quality_jobs(routes)) > 1:
+        if quality_pin is None:
+            return {"publication": "quality-candidate-workflow-not-configured"}
+        quality_result = verify_or_start_quality(
+            work, repo, receipt, state, ssh, pin=quality_pin, routes=routes,
+            local_router=Path(__file__).with_name("candidate_validation_routes.py"),
+        )
+        quality = ({"quality_candidate": "pending"} if quality_result is None else
+                   {"quality_candidate": "verified", "quality_run_id": quality_result["run_id"]})
+    if routes.docker == "hosted":
         if docker_pin is None:
             return {"publication": "docker-candidate-workflow-not-configured"}
         docker_result = verify_or_start_docker(work, repo, receipt, state, ssh, pin=docker_pin)
@@ -78,22 +91,24 @@ def publish_local_candidate(work, repo, receipt, evidence, state, credential, wi
     if windows_gate:
         checked = verify_or_start_windows(work, repo, receipt, state, ssh)
         nas = {}
-        if packaging_changed(repo, work, receipt):
+        if routes.nas:
             nas_result = verify_or_start_nas(work, repo, receipt, state, ssh)
             if nas_result is None:
                 nas = {"nas_candidate": "pending"}
             else:
                 nas = {"nas_candidate": "verified", "nas_run_id": nas_result["run_id"]}
         if checked is None:
-            return {"publication": "waiting-for-windows-candidate", "windows_native": "pending", **nas, **docker}
+            return {"publication": "waiting-for-windows-candidate", "windows_native": "pending", **nas, **docker, **quality}
         windows = {"windows_native": "verified", "windows_run_id": checked["run_id"], **nas}
         if nas.get("nas_candidate") == "pending":
-            return {"publication": "waiting-for-nas-candidate", **windows, **docker}
+            return {"publication": "waiting-for-nas-candidate", **windows, **docker, **quality}
         verify_public_source_agreement(receipt)
         read_destination_rules(receipt["fork_sha"])
     if docker.get("docker_candidate") == "pending":
-        return {"publication": "waiting-for-docker-candidate", **windows, **docker}
-    if docker:
+        return {"publication": "waiting-for-docker-candidate", **windows, **docker, **quality}
+    if quality.get("quality_candidate") == "pending":
+        return {"publication": "waiting-for-quality-candidate", **windows, **docker, **quality}
+    if docker or quality:
         verify_public_source_agreement(receipt)
         read_destination_rules(receipt["fork_sha"])
     old, upstream = receipt["fork_sha"], receipt["upstream_sha"]
@@ -120,7 +135,7 @@ def publish_local_candidate(work, repo, receipt, evidence, state, credential, wi
         try:
             if observe_published_fork(candidate) == wanted:
                 return {"publication": "verified-direct-update", "write_performed": True,
-                        "readback_attempts": attempt, **windows, **docker}
+                        "readback_attempts": attempt, **windows, **docker, **quality}
         except ValueError:
             pass
         print(f"Publication readback {attempt}/{len(READBACK_DELAYS)} is pending after {delay}s interval", flush=True)
@@ -138,14 +153,16 @@ def read_record(record, expected, publish=None):
         raise PromotionBlocked("Unexpected local result size")
     lines = result.read_text(encoding="ascii").splitlines()
     fields = dict(line.split("=", 1) for line in lines)
-    deferred_docker = fields.get("exit") == "75" and fields.get("docker_hosted_required") == "1"
+    deferred = fields.get("exit") == "75" and "1" in {
+        fields.get("docker_hosted_required"), fields.get("linux_hosted_required"),
+    }
     if (len(fields) != len(lines)
             or fields.get("checks_exit") != "0" or fields.get("cleanup_exit") != "0"
-            or (fields.get("exit") != "0" and not deferred_docker)):
+            or (fields.get("exit") != "0" and not deferred)):
         return {"status": "local-validation-failed-or-unverified"}
     bundle = record / "candidate.bundle"
     if not bundle.exists() and not (record / "identity").exists():
-        if deferred_docker:
+        if deferred:
             raise PromotionBlocked("Deferred Docker validation is missing a candidate")
         return {"status": "no-candidate"}
     identity = record / "identity"
@@ -196,8 +213,12 @@ def read_record(record, expected, publish=None):
         if not evidence["local_publication_scope"]:
             evidence["publication_scope_reason"] = "Candidate is not the exact clean merge of the verified fork/upstream pair"
         evidence.update(read_destination_rules(expected["fork_sha"]) if publish else {})
-        if deferred_docker and not docker_inputs_changed(repo, work, receipt):
-            raise PromotionBlocked("Deferred Docker evidence disagrees with candidate inputs")
+        if deferred:
+            routes = checks_for_candidate(str(repo), fork, candidate)
+            for field, route in (("docker_hosted_required", routes.docker),
+                                 ("linux_hosted_required", routes.linux)):
+                if (fields.get(field, "0") == "1") != (route == "hosted"):
+                    raise PromotionBlocked("Deferred validation evidence disagrees with candidate inputs")
         if publish:
             evidence.update(publish(work, repo, receipt, evidence))
     return {**evidence, "status": "locally-verified-merge"}
@@ -208,15 +229,21 @@ def main():
     parser.add_argument("--state-directory", type=Path, required=True)
     parser.add_argument("--publish-state", type=Path, help="Enable the direct update under the local publication scope")
     parser.add_argument("--windows-gate", action="store_true", help="Require a verified exact-candidate Windows run")
-    parser.add_argument("--docker-workflow-pin", nargs=3, metavar=("BASE", "TREE", "WORKFLOW_ID"))
+    for name in ("docker", "quality"):
+        parser.add_argument(f"--{name}-workflow-pin", nargs=3, metavar=("BASE", "TREE", "WORKFLOW_ID"))
     args = parser.parse_args()
-    docker_pin = args.docker_workflow_pin
-    if docker_pin is not None:
-        base, tree, workflow = docker_pin
+
+    def workflow_pin(value):
+        if value is None:
+            return None
+        base, tree, workflow = value
         if not (SHA.fullmatch(base) and SHA.fullmatch(tree) and workflow.isascii()
                 and workflow.isdecimal() and int(workflow) > 0):
-            parser.error("Invalid Docker candidate workflow pin")
-        docker_pin = (base, tree, int(workflow))
+            parser.error("Invalid candidate workflow pin")
+        return base, tree, int(workflow)
+
+    docker_pin = workflow_pin(args.docker_workflow_pin)
+    quality_pin = workflow_pin(args.quality_workflow_pin)
     if args.windows_gate and not args.publish_state:
         parser.error("--windows-gate requires --publish-state")
     evidence = {"write_performed": False}
@@ -236,7 +263,7 @@ def main():
             key = Path(credentials) / "fork-sync-key"
             require_private(key)
             def publish(work, repo, receipt, proof):
-                return publish_local_candidate(work, repo, receipt, proof, args.publish_state, key, args.windows_gate, docker_pin)
+                return publish_local_candidate(work, repo, receipt, proof, args.publish_state, key, args.windows_gate, docker_pin, quality_pin)
         evidence.update(expected, **read_record(record, expected, publish))
         if evidence["status"] == "locally-verified-merge":
             if not publish:
