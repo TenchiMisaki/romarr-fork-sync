@@ -138,12 +138,12 @@ if grep -E '^SKIPPED .*([Rr][Aa][Rr] support is not installed|no browser here:|S
 fi
 tail -n 5 "$record/pytest.log"
 git -C "$source" diff --name-only --no-renames -z "$fork" HEAD -- \
-    Dockerfile Dockerfile.browser .dockerignore requirements.txt docker/ > "$work/docker-changes"
+    Dockerfile Dockerfile.browser Dockerfile.dockerignore Dockerfile.browser.dockerignore .dockerignore requirements.txt docker/ > "$work/docker-changes"
 if [[ -s "$work/docker-changes" ]]; then
     docker_hosted_required=1
     printf '%s\n' 'VALIDATION_STAGE=docker-hosted-required'
     git -C "$source" -c core.quotePath=true diff --name-status --no-renames "$fork" HEAD -- \
-        Dockerfile Dockerfile.browser .dockerignore requirements.txt docker/
+        Dockerfile Dockerfile.browser Dockerfile.dockerignore Dockerfile.browser.dockerignore .dockerignore requirements.txt docker/
 else
 (
     printf '%s\n' 'VALIDATION_STAGE=docker-smoke'
