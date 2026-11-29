@@ -41,6 +41,12 @@ class ValidationRouteTests(unittest.TestCase):
         self.assertTrue(select_checks(["docker-compose.yml"], LOCAL_REQUIREMENTS).compose)
         self.assertTrue(select_checks(["romarr/api.py"], LOCAL_REQUIREMENTS).android)
 
+    def test_new_reusable_workflow_files_trigger_checks(self):
+        android = select_checks([".github/workflows/android-candidate-checks.yml"], LOCAL_REQUIREMENTS)
+        compose = select_checks([".github/workflows/compose-candidate-checks.yml"], LOCAL_REQUIREMENTS)
+        self.assertTrue(android.android)
+        self.assertTrue(compose.compose)
+
     def test_nas_workflow_and_additional_packaging_targets(self):
         routes = select_checks([
             ".github/workflows/fork-nas-smoke.yml",
