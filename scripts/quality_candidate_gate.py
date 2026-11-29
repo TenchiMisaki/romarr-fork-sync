@@ -79,9 +79,15 @@ def verify_quality_run(run, job_page, *, run_id, run_attempt, workflow_id,
             or job.get("labels") != [runner]
         ):
             raise WindowsCandidateBlocked(f"Invalid hosted quality job: {name}")
-        steps = _named_items(job.get("steps"), "hosted quality step")
+        steps = job.get("steps")
+        if not isinstance(steps, list) or any(
+            not isinstance(step, dict) or not isinstance(step.get("name"), str)
+            or not step["name"] for step in steps
+        ):
+            raise WindowsCandidateBlocked(f"Invalid hosted quality steps: {name}")
         for step in JOBS[name]:
-            if steps.get(step, {}).get("conclusion") != "success":
+            matching = [item for item in steps if item["name"] == step]
+            if len(matching) != 1 or matching[0].get("conclusion") != "success":
                 raise WindowsCandidateBlocked(f"Required hosted quality check did not pass: {step}")
     return {"run_id": run_id, "run_attempt": run_attempt, "candidate_sha": candidate_sha}
 
