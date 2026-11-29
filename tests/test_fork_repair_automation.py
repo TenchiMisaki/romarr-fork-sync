@@ -29,12 +29,21 @@ class Replay(unittest.TestCase):
         subprocess.run(["git", "clone", "--quiet", "--shared", "--bare", source, cls.repo], check=True)
 
     def test_historical_repair_and_merge_match_reviewed_trees(self):
-        result = repair.plan(self.repo, FORK, UPSTREAM)
+        result = repair.plan(self.repo, FORK, UPSTREAM, replay_historical_rule=True)
         self.assertEqual(result["status"], "repair-ready")
         self.assertEqual(result["repair_tree_sha"], "9ddeb447e2f6db7b8653de164187df9ed37a9294")
         self.assertEqual(result["sync_tree_sha"], "f93d28aa1c8d32f139bc929451a644840bae2ee3")
         self.assertFalse(result["write_performed"])
-        self.assertEqual(result, repair.plan(self.repo, FORK, UPSTREAM))
+        self.assertEqual(result, repair.plan(self.repo, FORK, UPSTREAM, replay_historical_rule=True))
+
+    def test_observer_reports_the_retired_conflict_without_planning_a_repair(self):
+        with patch.object(repair, 'git_tips', return_value=(FORK, UPSTREAM)), \
+             patch.object(repair, 'fetch_tips'), \
+             patch.object(repair, 'repair_commit') as create_repair:
+            result = repair.poll(self.repo)
+        self.assertEqual(result['status'], 'unrecognized-conflict')
+        self.assertFalse(result['write_performed'])
+        create_repair.assert_not_called()
 
     def test_already_synced_fork_is_noop(self):
         self.assertEqual(repair.plan(self.repo, SYNC, UPSTREAM)["status"], "no-conflict")
@@ -46,7 +55,8 @@ class Replay(unittest.TestCase):
         blob = repair.git(self.repo, "hash-object", "-w", "--stdin", payload=modified).stdout.decode().strip()
         with patch.object(repair, "AFTER", repair.AFTER | {repair.NAS_PATH: blob}):
             changed, _ = repair.repair_commit(self.repo, FORK, UPSTREAM)
-        self.assertEqual(repair.plan(self.repo, changed, UPSTREAM)["status"], "unrecognized-conflict")
+        result = repair.plan(self.repo, changed, UPSTREAM, replay_historical_rule=True)
+        self.assertEqual(result["status"], "unrecognized-conflict")
 
 
 class Publication(unittest.TestCase):

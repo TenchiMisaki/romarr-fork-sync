@@ -148,7 +148,7 @@ def repair_commit(repo, fork, upstream):
     return resolved(repo, commit), resolved(repo, tree, "tree")
 
 
-def plan(repo, fork, upstream):
+def plan(repo, fork, upstream, *, replay_historical_rule=False):
     fork, upstream = resolved(repo, fork), resolved(repo, upstream)
     evidence = {"fork_sha": fork, "upstream_sha": upstream, "write_performed": False}
     for first, second in ((upstream, fork), (fork, upstream)):
@@ -157,7 +157,7 @@ def plan(repo, fork, upstream):
     clean, _, stages = merge_tree(repo, fork, upstream)
     if clean:
         return evidence | {"status": "no-conflict"}
-    if stages != approved_stages():
+    if not replay_historical_rule or stages != approved_stages():
         return evidence | {"status": "unrecognized-conflict"}
     if git(repo, "merge-base", "--is-ancestor", APPROVED_UPSTREAM, upstream, allow=(1,)).returncode:
         return evidence | {"status": "unrecognized-conflict"}
@@ -200,7 +200,7 @@ def poll(cache):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--replay", type=Path, help="existing local Git objects only")
+    mode.add_argument("--replay", type=Path, help="replay the retired NAS rule using existing local Git objects")
     mode.add_argument("--observe", type=Path, help="fetch public tips into a dedicated bare cache")
     parser.add_argument("--fork")
     parser.add_argument("--upstream")
@@ -208,7 +208,10 @@ def main():
     if args.replay and not (args.fork and args.upstream) or args.observe and (args.fork or args.upstream):
         parser.error("replay requires both immutable source commits")
     try:
-        result = plan(args.replay, args.fork, args.upstream) if args.replay else poll(args.observe)
+        if args.replay:
+            result = plan(args.replay, args.fork, args.upstream, replay_historical_rule=True)
+        else:
+            result = poll(args.observe)
     except (Blocked, OSError, UnicodeError) as exc:
         # Git input, network output and repository-controlled data are never logged.
         reason = str(exc) if isinstance(exc, Blocked) else "repair storage or object decoding unavailable"

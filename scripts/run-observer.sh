@@ -13,9 +13,6 @@ case "${1:-}:${2:-}" in
   /home/chatgpt-dev/.local/state/romarr-fork-repair:)
     /usr/bin/python3 -Es /home/chatgpt-dev/.local/share/romarr-fork-repair/romarr_fork_repair.py --observe "$1/source.git"
     ;;
-  /home/chatgpt-dev/.local/state/romarr-fork-repair-live:live)
-    /usr/bin/python3 -Es /home/chatgpt-dev/.local/share/romarr-fork-repair/romarr_repair_publish.py "$1"
-    ;;
   *) printf 'Unexpected state path or mode\n'; exit 1 ;;
 esac
 )
