@@ -14,7 +14,8 @@ from scripts.windows_candidate_receipt import (
 WORKFLOW = "docker-candidate.yml"
 PREFIX = "romarr-docker-candidate"
 BUILD_PATHS = (
-    "Dockerfile", "Dockerfile.browser", ".dockerignore", "requirements.txt", "docker/",
+    "Dockerfile", "Dockerfile.browser", "Dockerfile.dockerignore",
+    "Dockerfile.browser.dockerignore", ".dockerignore", "requirements.txt", "docker/",
 )
 JOBS = {"Docker candidate smoke (standard)", "Docker candidate smoke (browser)"}
 STEPS = (
