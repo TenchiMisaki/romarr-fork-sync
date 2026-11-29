@@ -45,6 +45,20 @@ class RequiredQualityReceiptTests(unittest.TestCase):
         self.assertNotIn("Hosted Linux regression", self.required)
         self.assertEqual(self.verify(self.jobs)["candidate_sha"], "b" * 40)
 
+    def test_duplicate_nonrequired_checkout_steps_are_accepted(self):
+        jobs = copy.deepcopy(self.jobs)
+        jobs[0]["steps"].extend([
+            {"name": "Run actions/checkout", "conclusion": "success"},
+            {"name": "Run actions/checkout", "conclusion": "success"},
+        ])
+        self.assertEqual(self.verify(jobs)["candidate_sha"], "b" * 40)
+
+    def test_duplicate_required_step_blocks(self):
+        jobs = copy.deepcopy(self.jobs)
+        jobs[0]["steps"].append(copy.deepcopy(jobs[0]["steps"][0]))
+        with self.assertRaises(WindowsCandidateBlocked):
+            self.verify(jobs)
+
     def test_missing_required_job_blocks_even_when_workflow_succeeds(self):
         with self.assertRaises(WindowsCandidateBlocked):
             self.verify(self.jobs[:-1])
