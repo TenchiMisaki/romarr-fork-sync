@@ -14,7 +14,8 @@ test "$(id -un)" = chatgpt-dev
 test "$(id -u)" = 1001
 test "$HOME" = /home/chatgpt-dev
 ip -4 -o addr show | rg -q '192\.168\.245\.86/'
-cd /home/chatgpt-dev/.local/share/romarr-fork-sync
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+printf 'Release checkout: %s\n' "$PWD"
 test "$(git remote get-url origin)" = https://github.com/TenchiMisaki/romarr-fork-sync.git
 docker info --format '{{json .SecurityOptions}}' | rg -q 'name=rootless'
 controller=afd97954356fc6f6e10b5eba819f4c37b9556aac
