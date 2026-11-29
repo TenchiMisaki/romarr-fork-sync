@@ -18,11 +18,11 @@ JOBS = {
         "Install candidate dependencies on the hosted runner",
         "Run Linux regression and verify required coverage",
     ),
-    "Android candidate / android": (
+    "Android candidate": (
         "Verify exact candidate checkout", "Build APKs and release bundle",
         "Run Android instrumentation tests",
     ),
-    "Root Compose candidate / compose-library": (
+    "Root Compose candidate": (
         "Verify exact candidate checkout", "Build the standard image",
         "Check startup with and without the library directory",
     ),
@@ -35,9 +35,9 @@ def required_quality_jobs(routes):
     if routes.linux == "hosted":
         required.add("Hosted Linux regression")
     if routes.android:
-        required.add("Android candidate / android")
+        required.add("Android candidate")
     if routes.compose:
-        required.add("Root Compose candidate / compose-library")
+        required.add("Root Compose candidate")
     if routes.packaging:
         required.add("Packaging manifest validation")
     return required
@@ -69,7 +69,7 @@ def verify_quality_run(run, job_page, *, run_id, run_attempt, workflow_id,
         raise WindowsCandidateBlocked("Required hosted quality jobs are missing")
     for name in sorted(required):
         job = jobs[name]
-        runner = "ubuntu-latest" if name == "Root Compose candidate / compose-library" else "ubuntu-24.04"
+        runner = "ubuntu-latest" if name == "Root Compose candidate" else "ubuntu-24.04"
         if (
             not _matches_integer(job.get("run_id"), run_id)
             or not _matches_integer(job.get("run_attempt"), run_attempt)
