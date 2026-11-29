@@ -41,9 +41,9 @@ class ValidationRouteTests(unittest.TestCase):
         self.assertTrue(select_checks(["docker-compose.yml"], LOCAL_REQUIREMENTS).compose)
         self.assertTrue(select_checks(["romarr/api.py"], LOCAL_REQUIREMENTS).android)
 
-    def test_new_reusable_workflow_files_trigger_checks(self):
-        android = select_checks([".github/workflows/android-candidate-checks.yml"], LOCAL_REQUIREMENTS)
-        compose = select_checks([".github/workflows/compose-candidate-checks.yml"], LOCAL_REQUIREMENTS)
+    def test_tagged_workflow_file_triggers_android_and_compose_checks(self):
+        android = select_checks([".github/workflows/fork-sync-quality-candidate.yml"], LOCAL_REQUIREMENTS)
+        compose = select_checks([".github/workflows/fork-sync-quality-candidate.yml"], LOCAL_REQUIREMENTS)
         self.assertTrue(android.android)
         self.assertTrue(compose.compose)
 
