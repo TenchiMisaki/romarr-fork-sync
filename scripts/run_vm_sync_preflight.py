@@ -23,6 +23,7 @@ from scripts.verified_git_bundle import MAX_SIZE, SHA, digest_file
 from scripts.vm_public_api import enable_vm_public_reads
 from scripts.windows_candidate_gate import verify_or_start_windows
 from scripts.nas_candidate_gate import packaging_changed, verify_or_start_nas
+from scripts.docker_candidate_gate import docker_inputs_changed, verify_or_start_docker
 
 CONTROLLER = "afd97954356fc6f6e10b5eba819f4c37b9556aac"
 CANDIDATE_REF = "refs/heads/romarr-local-candidate"
@@ -54,7 +55,7 @@ def source_scope(git, receipt):
     return True
 
 
-def publish_local_candidate(work, repo, receipt, evidence, state, credential, windows_gate=False):
+def publish_local_candidate(work, repo, receipt, evidence, state, credential, windows_gate=False, docker_pin=None):
     if not evidence["local_publication_scope"]:
         return {"publication": "held-for-scope-review"}
     require_private(state, directory=True)
@@ -67,6 +68,13 @@ def publish_local_candidate(work, repo, receipt, evidence, state, credential, wi
            "-o", f"UserKnownHostsFile={known_hosts}", "-o", "GlobalKnownHostsFile=/dev/null",
            "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", "ConnectTimeout=15"]
     windows = {}
+    docker = {}
+    if docker_inputs_changed(repo, work, receipt):
+        if docker_pin is None:
+            return {"publication": "docker-candidate-workflow-not-configured"}
+        docker_result = verify_or_start_docker(work, repo, receipt, state, ssh, pin=docker_pin)
+        docker = ({"docker_candidate": "pending"} if docker_result is None else
+                  {"docker_candidate": "verified", "docker_run_id": docker_result["run_id"]})
     if windows_gate:
         checked = verify_or_start_windows(work, repo, receipt, state, ssh)
         nas = {}
@@ -77,10 +85,15 @@ def publish_local_candidate(work, repo, receipt, evidence, state, credential, wi
             else:
                 nas = {"nas_candidate": "verified", "nas_run_id": nas_result["run_id"]}
         if checked is None:
-            return {"publication": "waiting-for-windows-candidate", "windows_native": "pending", **nas}
+            return {"publication": "waiting-for-windows-candidate", "windows_native": "pending", **nas, **docker}
         windows = {"windows_native": "verified", "windows_run_id": checked["run_id"], **nas}
         if nas.get("nas_candidate") == "pending":
-            return {"publication": "waiting-for-nas-candidate", **windows}
+            return {"publication": "waiting-for-nas-candidate", **windows, **docker}
+        verify_public_source_agreement(receipt)
+        read_destination_rules(receipt["fork_sha"])
+    if docker.get("docker_candidate") == "pending":
+        return {"publication": "waiting-for-docker-candidate", **windows, **docker}
+    if docker:
         verify_public_source_agreement(receipt)
         read_destination_rules(receipt["fork_sha"])
     old, upstream = receipt["fork_sha"], receipt["upstream_sha"]
@@ -107,7 +120,7 @@ def publish_local_candidate(work, repo, receipt, evidence, state, credential, wi
         try:
             if observe_published_fork(candidate) == wanted:
                 return {"publication": "verified-direct-update", "write_performed": True,
-                        "readback_attempts": attempt, **windows}
+                        "readback_attempts": attempt, **windows, **docker}
         except ValueError:
             pass
         print(f"Publication readback {attempt}/{len(READBACK_DELAYS)} is pending after {delay}s interval", flush=True)
@@ -125,10 +138,15 @@ def read_record(record, expected, publish=None):
         raise PromotionBlocked("Unexpected local result size")
     lines = result.read_text(encoding="ascii").splitlines()
     fields = dict(line.split("=", 1) for line in lines)
-    if len(fields) != len(lines) or any(fields.get(key) != "0" for key in ("exit", "checks_exit", "cleanup_exit")):
+    deferred_docker = fields.get("exit") == "75" and fields.get("docker_hosted_required") == "1"
+    if (len(fields) != len(lines)
+            or fields.get("checks_exit") != "0" or fields.get("cleanup_exit") != "0"
+            or (fields.get("exit") != "0" and not deferred_docker)):
         return {"status": "local-validation-failed-or-unverified"}
     bundle = record / "candidate.bundle"
     if not bundle.exists() and not (record / "identity").exists():
+        if deferred_docker:
+            raise PromotionBlocked("Deferred Docker validation is missing a candidate")
         return {"status": "no-candidate"}
     identity = record / "identity"
     if require_private(identity) != 82 or not 100 <= require_private(bundle) <= MAX_SIZE:
@@ -178,6 +196,8 @@ def read_record(record, expected, publish=None):
         if not evidence["local_publication_scope"]:
             evidence["publication_scope_reason"] = "Candidate is not the exact clean merge of the verified fork/upstream pair"
         evidence.update(read_destination_rules(expected["fork_sha"]) if publish else {})
+        if deferred_docker and not docker_inputs_changed(repo, work, receipt):
+            raise PromotionBlocked("Deferred Docker evidence disagrees with candidate inputs")
         if publish:
             evidence.update(publish(work, repo, receipt, evidence))
     return {**evidence, "status": "locally-verified-merge"}
@@ -188,7 +208,15 @@ def main():
     parser.add_argument("--state-directory", type=Path, required=True)
     parser.add_argument("--publish-state", type=Path, help="Enable the direct update under the local publication scope")
     parser.add_argument("--windows-gate", action="store_true", help="Require a verified exact-candidate Windows run")
+    parser.add_argument("--docker-workflow-pin", nargs=3, metavar=("BASE", "TREE", "WORKFLOW_ID"))
     args = parser.parse_args()
+    docker_pin = args.docker_workflow_pin
+    if docker_pin is not None:
+        base, tree, workflow = docker_pin
+        if not (SHA.fullmatch(base) and SHA.fullmatch(tree) and workflow.isascii()
+                and workflow.isdecimal() and int(workflow) > 0):
+            parser.error("Invalid Docker candidate workflow pin")
+        docker_pin = (base, tree, int(workflow))
     if args.windows_gate and not args.publish_state:
         parser.error("--windows-gate requires --publish-state")
     evidence = {"write_performed": False}
@@ -208,7 +236,7 @@ def main():
             key = Path(credentials) / "fork-sync-key"
             require_private(key)
             def publish(work, repo, receipt, proof):
-                return publish_local_candidate(work, repo, receipt, proof, args.publish_state, key, args.windows_gate)
+                return publish_local_candidate(work, repo, receipt, proof, args.publish_state, key, args.windows_gate, docker_pin)
         evidence.update(expected, **read_record(record, expected, publish))
         if evidence["status"] == "locally-verified-merge":
             if not publish:
